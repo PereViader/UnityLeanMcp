@@ -220,18 +220,6 @@ public class UnityCompilationException : System.Exception
     }
 }
 
-public class StructuredTestFailure
-{
-    public string Name { get; set; } = "";
-    public string FullName { get; set; } = "";
-    public double Duration { get; set; }
-    public string Message { get; set; } = "";
-    public string StackTrace { get; set; } = "";
-    public string? FilePath { get; set; }
-    public int? LineNumber { get; set; }
-    public string? FileUri { get; set; }
-}
-
 public class StructuredCompilerDiagnostic
 {
     public string File { get; set; } = "";

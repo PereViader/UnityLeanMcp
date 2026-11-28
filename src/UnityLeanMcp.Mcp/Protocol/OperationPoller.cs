@@ -271,7 +271,7 @@ public class OperationPoller : IOperationPoller
     {
         if (string.Equals(pollResp, "IDLE", StringComparison.OrdinalIgnoreCase))
         {
-            // Always re-check terminal result file before declaring idle failure (Rule 26 & Issue #71).
+            // Always re-check terminal result file before declaring unexpected idle failure.
             // On Windows NTFS, allow a brief grace period for directory entry settlement if the Editor completed the operation.
             for (int attempt = 0; attempt < 5; attempt++)
             {

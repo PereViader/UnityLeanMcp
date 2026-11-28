@@ -1,5 +1,3 @@
-using System.Collections.Generic;
-
 namespace UnityLeanMcp.Mcp;
 
 public readonly record struct UnityLocatorResult(string? ExecutablePath, string? Diagnostic)

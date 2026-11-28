@@ -23,7 +23,6 @@ namespace UnityLeanMcp
         public const string Requested = "Requested";
         public const string WaitingForUnity = "WaitingForUnity";
         public const string Reloading = "Reloading";
-        public const string ShuttingDown = "ShuttingDown";
         public const string Interrupted = "Interrupted";
         public const string Cancelled = "Cancelled";
         public const string Completed = "Completed";
@@ -155,11 +154,6 @@ namespace UnityLeanMcp
         public bool Success { get => success; set => success = value; }
         public bool Interrupted { get => interrupted; set => interrupted = value; }
         public string Message { get => message; set => message = value; }
-    }
-
-    [Serializable]
-    public class UnityEvalResult : UnityOperationResult
-    {
     }
 
     [Serializable]

@@ -18,6 +18,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="../UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/Editor/ProjectCommandEnvelope.cs" Link="ProjectCommandEnvelope.cs"><Nullable>disable</Nullable></Compile>
+    <Compile Include="../UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/Editor/Protocol/ProjectCommandEnvelope.cs" Link="Protocol/ProjectCommandEnvelope.cs" />
   </ItemGroup>
 </Project>

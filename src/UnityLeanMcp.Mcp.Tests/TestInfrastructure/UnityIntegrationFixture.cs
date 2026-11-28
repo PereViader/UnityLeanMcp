@@ -148,7 +148,7 @@ public class UnityIntegrationFixture : IAsyncLifetime
             }
         }
 
-        string envelopePath = Path.Combine(repoRoot, "src", "UnityLeanMcp.Unity3d", "Packages", "com.pereviader.unityleanmcp", "Editor", "ProjectCommandEnvelope.cs");
+        string envelopePath = Path.Combine(repoRoot, "src", "UnityLeanMcp.Unity3d", "Packages", "com.pereviader.unityleanmcp", "Editor", "Protocol", "ProjectCommandEnvelope.cs");
         if (File.Exists(envelopePath) && File.GetLastWriteTimeUtc(envelopePath) > publishedTime)
         {
             return false;

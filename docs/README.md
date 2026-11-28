@@ -21,7 +21,15 @@ Read the guide or section affected by the task. Each guide keeps design decision
 | [Operation lifecycle](operation-lifecycle.md) | Admission, polling, cancellation, reload, bootstrap, compiler diagnostics | [Lost acknowledgements, stuck ownership, and cancellation races](operation-lifecycle.md#completion-and-cancellation-races); [initialization/thread affinity](operation-lifecycle.md#initialization-order-and-thread-affinity); [premature refresh success](operation-lifecycle.md#refresh-observations-are-asynchronous) |
 | [Evaluation, tests, and coverage](evaluation-tests-coverage.md) | Snippet compilation/execution, Test Runner callbacks, coverage, output | [Roslyn and source-position pitfalls](evaluation-tests-coverage.md#learned-pitfalls); [duplicate callbacks](evaluation-tests-coverage.md#test-runner-callback-ownership); [coverage runtime evidence](evaluation-tests-coverage.md#coverage-runtime-evidence) |
 | [Processes and transport](process-and-transport.md) | Editor startup/identity, filesystem IPC, sockets, MCP stdio | [Stale ports/PIDs, sharing failures, locks, and paths](process-and-transport.md#learned-pitfalls); [historical startup errors](process-and-transport.md#historical-startup-logs); [encoding and dead pipes](process-and-transport.md#mcp-stdio-and-encoding) |
-| [Testing, configuration, and release](testing-and-release.md) | Host/Editor compatibility, schemas, test selection, fixtures, configuration, packaging | [Host builds passing while Unity fails](testing-and-release.md#shared-source-and-schemas); [stale fixtures and mock hangs](testing-and-release.md#learned-pitfalls); [artifact mismatch and skipped release tests](testing-and-release.md#configuration-and-release-artifacts) |
+| [Testing, configuration, and release](testing-and-release.md) | Host/Editor compatibility, schemas, test selection, fixtures, configuration, packaging | [Host builds passing while Unity fails](testing-and-release.md#shared-source-and-schemas); [stale fixtures and mock hangs](testing-and-release.md#mocking-asynchronous-work); [artifact mismatch and skipped release tests](testing-and-release.md#configuration-and-release-artifacts) |
+
+## Repository layout
+
+- `src/UnityLeanMcp.Mcp/` — .NET 10 MCP stdio host (`Program.cs` plus `Client/`, `Formatting/`, `Process/`, `Protocol/`, `Tools/`).
+- `src/UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/Editor/` — Editor-only Unity package (`UnityLeanMcp.Editor.asmdef` plus `Compilation/`, `Eval/`, `Handlers/`, `Inspect/`, `Installer/`, `Protocol/`, `Server/`, `TestsAndCoverage/`).
+- `src/UnityLeanMcp.Mcp.Tests/` — xUnit test suite (`Mcp/`, `Editor/` linked against Editor sources with stubs, `Integration/`, `TestInfrastructure/`, `Fixtures/`).
+- `src/UnityLeanMcp.Unity3d/Assets/Tests/Editor/` — In-Editor NUnit tests and live integration fixtures (`DummyTest.cs`, `RefreshProbe.cs`).
+- `.agents/skills/` — Workspace agent skills (`assess`, `implement-critic`) that route directly to `AGENTS.md` and `docs/`.
 
 ## Maintaining these guides
 

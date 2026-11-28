@@ -73,6 +73,6 @@ Client timeout policies differ and can change. Progress notifications help show 
 
 ## Code and history
 
-[build.sh](../build.sh), [UnityIntegrationFixture](../src/UnityLeanMcp.Mcp.Tests/UnityIntegrationFixture.cs), [RunTests.yml](../.github/workflows/RunTests.yml), [TestAndPublish.yml](../.github/workflows/TestAndPublish.yml).
+[build.sh](../build.sh), [UnityIntegrationFixture](../src/UnityLeanMcp.Mcp.Tests/TestInfrastructure/UnityIntegrationFixture.cs), [RunTests.yml](../.github/workflows/RunTests.yml), [TestAndPublish.yml](../.github/workflows/TestAndPublish.yml).
 
 History anchors (inspect with `git show <commit>`): `879774d` (Unity language compatibility and linked tests), `5c42eda` and `4d70fc3` (fresh, untracked build output), `510e9eb` (obsolete local artifacts), `f9b3acd` (test-gated release).

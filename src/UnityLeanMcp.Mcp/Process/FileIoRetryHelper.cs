@@ -62,15 +62,6 @@ internal static class FileIoRetryHelper
             cancellationToken);
     }
 
-    internal static (string Text, long NextOffset) ReadFileDeltaWithRetry(
-        string path,
-        long fromOffset = 0,
-        int maxRetries = 5,
-        int delayMs = 100)
-    {
-        return RetryIo(() => ReadFileDeltaFromOffset(path, fromOffset), maxRetries, delayMs);
-    }
-
     internal static Task<(string Text, long NextOffset)> ReadFileDeltaWithRetryAsync(
         string path,
         long fromOffset = 0,

@@ -70,9 +70,6 @@ namespace UnityLeanMcp
             }
         }
 
-        public static bool IsTestRunActive() =>
-            TryGetTestRunnerActiveState(out bool isActive) && isActive;
-
         internal static bool TryGetTestRunnerActiveState(out bool isActive)
         {
             isActive = false;

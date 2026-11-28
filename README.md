@@ -91,17 +91,13 @@ In the Unity Editor menu, select:
 **Tools > UnityLeanMcp > Install MCP Configurations**
 
 This automatically creates or updates the configuration files for:
-- **Antigravity**: `.agents/plugins/unity-lean-mcp/mcp_config.json`
-- **VS Code**: `.vscode/mcp.json`
-- **Cursor**: `.cursor/mcp.json`
-- **Claude Code**: `.mcp.json`
-- **Codex**: `.codex/config.toml`
+- **Antigravity**: `.agents/plugins/unity-lean-mcp/mcp_config.json` (absolute `cwd`, gitignored)
+- **VS Code**: `.vscode/mcp.json` (uses `${workspaceFolder}`, portable in version control)
+- **Cursor**: `.cursor/mcp.json` (absolute `cwd`, gitignored)
+- **Claude Code**: `.mcp.json` (uses `${CLAUDE_PROJECT_DIR:-.}`, portable in version control)
+- **Codex**: `.codex/config.toml` (absolute `cwd`, sets `tool_timeout_sec = 1800`, gitignored)
 
-For this checkout, the supported project configuration paths are `.vscode/mcp.json` for VS Code, `.cursor/mcp.json` for Cursor, `.mcp.json` for Claude Code, `.agents/plugins/unity-lean-mcp/mcp_config.json` for Antigravity, and `.codex/config.toml` for Codex.
-- **VS Code** (`.vscode/mcp.json`) and **Claude Code** (`.mcp.json`) use workspace root variables (`${workspaceFolder}` and `${CLAUDE_PROJECT_DIR:-.}`) in `cwd` so they remain portable and consistent in version control.
-- **Antigravity** and **Cursor** require absolute paths in `cwd`; their generated machine-specific configuration files are intentionally excluded from version control.
-- **Codex** uses an absolute path in `cwd` and sets `tool_timeout_sec = 1800`.
-- All clients set `cwd` to the package `MCP~` folder and execute `dotnet` with `args: ["UnityLeanMcp.Mcp.dll"]`.
+All clients set `cwd` to the package `MCP~` folder and execute `dotnet` with `args: ["UnityLeanMcp.Mcp.dll"]`.
 
 ### Manual MCP Server Configuration
 

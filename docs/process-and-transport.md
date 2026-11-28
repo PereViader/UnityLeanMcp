@@ -80,6 +80,6 @@ Externally killing an IDE-owned stdio server destroys that session's pipes. Some
 
 ## Code and history
 
-[UnityProcessManager](../src/UnityLeanMcp.Mcp/UnityProcessManager.cs), [Program](../src/UnityLeanMcp.Mcp/Program.cs), [McpTestClient](../src/UnityLeanMcp.Mcp.Tests/McpTestClient.cs).
+[UnityProcessManager](../src/UnityLeanMcp.Mcp/Process/UnityProcessManager.cs), [Program](../src/UnityLeanMcp.Mcp/Program.cs), [McpTestClient](../src/UnityLeanMcp.Mcp.Tests/TestInfrastructure/McpTestClient.cs).
 
 History anchors (inspect with `git show <commit>`): `a536956` (startup log offsets), `208924c` (UTF-8 streams), `879774d` (bounded stderr diagnostics), `6401631` (stdio child termination).

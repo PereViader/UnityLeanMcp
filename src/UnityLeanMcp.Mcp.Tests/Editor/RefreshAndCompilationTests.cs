@@ -255,12 +255,14 @@ namespace UnityLeanMcp.Mcp.Tests
         {
             const string sessionKey = "UnityLeanMcp_RefreshDiagnostics";
             string previousSession = UnityEditor.SessionState.GetString(sessionKey, "")!;
+            bool previousRefreshPending = UnityLeanMcpCompilationTracker.RefreshPending;
             UnityCommandGate.ForceReset();
             RefreshErrorLogCapture.ResetForTesting();
             UnityEditor.SessionState.EraseString(sessionKey);
 
             try
             {
+                UnityLeanMcpCompilationTracker.RefreshPending = true;
                 Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Refresh, "op-deferred-persist", OperationStatus.Refreshing, out _));
 
                 // Before InitializeMainThread (s_MainThreadId == 0), RecordError must capture in memory without touching SessionState.
@@ -306,6 +308,7 @@ namespace UnityLeanMcp.Mcp.Tests
             }
             finally
             {
+                UnityLeanMcpCompilationTracker.RefreshPending = previousRefreshPending;
                 RefreshErrorLogCapture.ResetForTesting();
                 UnityCommandGate.ForceReset();
                 if (string.IsNullOrEmpty(previousSession))

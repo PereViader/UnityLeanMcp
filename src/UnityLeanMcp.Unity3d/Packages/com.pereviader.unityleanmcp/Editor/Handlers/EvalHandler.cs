@@ -35,11 +35,6 @@ namespace UnityLeanMcp
             s_SnippetCache.Clear();
         }
 
-        public static bool CancelActiveEval(string operationId)
-        {
-            return OperationExecutionEngine.TryCancel(operationId);
-        }
-
         public CommandExecutionTarget ExecutionTarget => CommandExecutionTarget.MainThread;
         public bool IsMutating => true;
         public bool RequiresCompilationSettled => true;
