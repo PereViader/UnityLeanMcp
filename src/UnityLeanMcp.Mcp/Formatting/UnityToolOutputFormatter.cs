@@ -6,7 +6,7 @@ using System.Text;
 
 namespace UnityLeanMcp.Mcp;
 
-internal sealed partial class UnityToolOutputFormatter
+public sealed partial class UnityToolOutputFormatter
 {
     private static readonly StringComparer s_CoveragePathComparer =
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;

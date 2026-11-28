@@ -16,6 +16,7 @@ namespace UnityLeanMcp
         public CommandExecutionTarget ExecutionTarget => CommandExecutionTarget.EditModeOnly;
         public bool IsMutating => true;
         public bool RequiresCompilationSettled => true;
+        public string OperationKind => OperationKinds.Test;
 
         private const string CallbackOwnerName = "UnityLeanMcp.CallbackOwner";
         private static MyTestCallbacks s_Callbacks;

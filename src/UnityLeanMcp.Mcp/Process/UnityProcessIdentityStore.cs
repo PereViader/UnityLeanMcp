@@ -215,8 +215,8 @@ internal sealed class FileUnityProcessIdentityStore : IUnityProcessIdentityStore
 
     internal static Func<string, string?>? CustomLinkResolver
     {
-        get => ProjectCommandEnvelope.CustomLinkResolver;
-        set => ProjectCommandEnvelope.CustomLinkResolver = value;
+        get => UnityLeanMcp.RealPathResolver.CustomLinkResolver;
+        set => UnityLeanMcp.RealPathResolver.CustomLinkResolver = value;
     }
 
     internal static bool PathsEqual(string? left, string? right)
@@ -251,5 +251,5 @@ internal sealed class FileUnityProcessIdentityStore : IUnityProcessIdentityStore
         }
     }
 
-    internal static string ResolveRealPath(string path) => ProjectCommandEnvelope.ResolveRealPath(path);
+    internal static string ResolveRealPath(string path) => UnityLeanMcp.RealPathResolver.ResolveRealPath(path);
 }

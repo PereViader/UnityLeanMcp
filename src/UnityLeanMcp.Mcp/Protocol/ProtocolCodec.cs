@@ -138,4 +138,38 @@ public static class ProtocolCodec
 
         return null;
     }
+
+    public static (bool isBusy, bool isCompilation, string? kind, string? opId) ParseBusyResponse(string? response)
+    {
+        if (string.IsNullOrWhiteSpace(response))
+        {
+            return (false, false, null, null);
+        }
+
+        string trimmed = response.Trim();
+        if (trimmed.Equals("COMPILING", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("UPDATING", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, true, "compile", null);
+        }
+
+        if (trimmed.StartsWith("BUSY", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = trimmed.Split(new[] { ' ', ':', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length <= 1)
+            {
+                return (true, false, "unknown", null);
+            }
+
+            string second = parts[1].ToLowerInvariant();
+            if (second == "compile" || second == "refresh" || second == "recompile" || second == "reloading" || second == "updating")
+            {
+                return (true, true, second, parts.Length > 2 ? parts[2] : null);
+            }
+
+            return (true, false, parts[1], parts.Length > 2 ? parts[2] : null);
+        }
+
+        return (false, false, null, null);
+    }
 }

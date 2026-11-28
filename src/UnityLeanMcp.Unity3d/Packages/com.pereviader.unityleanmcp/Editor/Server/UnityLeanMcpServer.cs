@@ -17,9 +17,9 @@ namespace UnityLeanMcp
     // assembly may otherwise be the first caller of this public API.
     public static class UnityLeanMcpServer
     {
-        private const int AnyAvailablePort = 0;
-        internal const string ActivePortSessionKey = "UnityLeanMcp_ActivePort";
-        private static int s_PreferredPort = AnyAvailablePort;
+        private const int AnyAvailablePort = PortFileStore.AnyAvailablePort;
+        internal const string ActivePortSessionKey = PortFileStore.ActivePortSessionKey;
+        private static volatile int s_PreferredPort = AnyAvailablePort;
 
         private static TcpListener _tcpListener;
         private static Thread _serverThread;
@@ -31,115 +31,27 @@ namespace UnityLeanMcp
         private static readonly ConcurrentDictionary<TcpClient, byte> s_ActiveClients = new ConcurrentDictionary<TcpClient, byte>();
 
         public static bool IsRunning => _isRunning;
-        private static volatile bool s_IsPlayModeActive;
         public static bool IsPlayModeActive
         {
-            get => s_IsPlayModeActive;
-            internal set => s_IsPlayModeActive = value;
+            get => PlayModeStateTracker.IsPlayModeActive;
+            internal set => PlayModeStateTracker.IsPlayModeActive = value;
         }
-        private static volatile bool s_IsPlayModeChanging;
         public static bool IsPlayModeChanging
         {
-            get => s_IsPlayModeChanging;
-            internal set => s_IsPlayModeChanging = value;
+            get => PlayModeStateTracker.IsPlayModeChanging;
+            internal set => PlayModeStateTracker.IsPlayModeChanging = value;
         }
 
-        private static void OnPlayModeStateChanged(PlayModeStateChange change)
-        {
-            switch (change)
-            {
-                case PlayModeStateChange.ExitingEditMode:
-                    s_IsPlayModeActive = false;
-                    s_IsPlayModeChanging = true;
-                    break;
-                case PlayModeStateChange.EnteredPlayMode:
-                    s_IsPlayModeActive = true;
-                    s_IsPlayModeChanging = false;
-                    break;
-                case PlayModeStateChange.ExitingPlayMode:
-                    s_IsPlayModeActive = false;
-                    s_IsPlayModeChanging = true;
-                    break;
-                case PlayModeStateChange.EnteredEditMode:
-                    s_IsPlayModeActive = false;
-                    s_IsPlayModeChanging = false;
-                    break;
-            }
-        }
-
-        private static readonly ConcurrentDictionary<string, ICommandHandler> s_Handlers =
-            new ConcurrentDictionary<string, ICommandHandler>(StringComparer.OrdinalIgnoreCase);
-        private static bool s_DefaultHandlersRegistered;
-        private static readonly object s_HandlersLock = new object();
         private static int s_BootstrapState;
 
-        public static void RegisterHandler(string command, ICommandHandler handler)
-        {
-            if (string.IsNullOrWhiteSpace(command))
-            {
-                throw new ArgumentException("Command name cannot be null or empty.", nameof(command));
-            }
-            if (handler == null)
-            {
-                throw new ArgumentNullException(nameof(handler));
-            }
+        public static void RegisterHandler(string command, ICommandHandler handler) =>
+            CommandHandlerRegistry.Register(command, handler);
 
-            // External [InitializeOnLoad] code may be the first caller of the
-            // public registry. Seed defaults before retaining the custom
-            // handler so the built-in graph is initialized exactly once and
-            // custom registrations continue to override built-ins.
-            EnsureDefaultHandlers();
-            s_Handlers[command.Trim()] = handler;
-        }
+        public static bool UnregisterHandler(string command) =>
+            CommandHandlerRegistry.Unregister(command);
 
-        public static bool UnregisterHandler(string command)
-        {
-            if (string.IsNullOrWhiteSpace(command))
-            {
-                return false;
-            }
-
-            EnsureDefaultHandlers();
-            return s_Handlers.TryRemove(command.Trim(), out _);
-        }
-
-        public static bool TryGetHandler(string command, out ICommandHandler handler)
-        {
-            if (string.IsNullOrWhiteSpace(command))
-            {
-                handler = null;
-                return false;
-            }
-
-            EnsureDefaultHandlers();
-            return s_Handlers.TryGetValue(command.Trim(), out handler);
-        }
-
-        private static void EnsureDefaultHandlers()
-        {
-            if (Volatile.Read(ref s_DefaultHandlersRegistered)) return;
-            lock (s_HandlersLock)
-            {
-                if (Volatile.Read(ref s_DefaultHandlersRegistered)) return;
-                RegisterDefaultHandlers();
-                Volatile.Write(ref s_DefaultHandlersRegistered, true);
-            }
-        }
-
-        private static void RegisterDefaultHandlers()
-        {
-            s_Handlers.TryAdd("PING", new PingHandler());
-            s_Handlers.TryAdd("EXIT", new ExitHandler());
-            s_Handlers.TryAdd("REFRESH", new RefreshHandler());
-            s_Handlers.TryAdd("POLL_REFRESH", new PollRefreshHandler());
-            s_Handlers.TryAdd("RECOMPILE", new RecompileHandler());
-            s_Handlers.TryAdd("RUN_TESTS", new RunTestsHandler());
-            s_Handlers.TryAdd("POLL_TESTS", new PollTestsHandler());
-            s_Handlers.TryAdd("CANCEL_OPERATION", new CancelOperationHandler());
-            s_Handlers.TryAdd("EVAL", new EvalHandler());
-            s_Handlers.TryAdd("POLL_EVAL", new PollEvalHandler());
-            s_Handlers.TryAdd("GET_COVERAGE", new GetCoverageHandler());
-        }
+        public static bool TryGetHandler(string command, out ICommandHandler handler) =>
+            CommandHandlerRegistry.TryGet(command, out handler);
 
         [InitializeOnLoadMethod]
         private static void BootstrapOnMainThread()
@@ -165,15 +77,10 @@ namespace UnityLeanMcp
                 UnityLeanMcpCompilationTracker.EnsureInitialized();
                 UnityLeanMcpDispatcher.EnsureInitialized();
                 RoslynCompilerHelper.EnsureInitialized();
-                EnsureDefaultHandlers();
-                UnityResultFormatter.EnsureInitialized();
+                CommandHandlerRegistry.EnsureDefaultHandlers();
                 UnityCommandGate.InitializeMainThread();
 
-                try
-                {
-                    s_PreferredPort = SessionState.GetInt(ActivePortSessionKey, AnyAvailablePort);
-                }
-                catch { }
+                s_PreferredPort = PortFileStore.LoadPreferredPort();
 
                 // Register callbacks for tests
                 RunTestsHandler.RegisterCallbacks();
@@ -181,11 +88,7 @@ namespace UnityLeanMcp
                 // Register lifecycle callbacks before opening the socket. No
                 // external connection can be accepted until every dependency
                 // and recovery hook is ready.
-                ReconcilePlayModeState();
-                EditorApplication.update -= ReconcilePlayModeState;
-                EditorApplication.update += ReconcilePlayModeState;
-                EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
-                EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+                PlayModeStateTracker.Subscribe();
                 AssemblyReloadEvents.beforeAssemblyReload -= OnBeforeAssemblyReload;
                 AssemblyReloadEvents.beforeAssemblyReload += OnBeforeAssemblyReload;
                 EditorApplication.quitting -= OnEditorQuitting;
@@ -229,10 +132,7 @@ namespace UnityLeanMcp
         {
             _isReloading = true;
             UnityCommandGate.SuspendCancellationForReload();
-            EditorApplication.update -= ReconcilePlayModeState;
-            EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
-            s_IsPlayModeActive = false;
-            s_IsPlayModeChanging = false;
+            PlayModeStateTracker.UnsubscribeAndReset();
             var operation = UnityCommandGate.ReadSnapshot();
             if (operation != null &&
                 operation.Status != OperationStatus.Requested &&
@@ -248,18 +148,11 @@ namespace UnityLeanMcp
 
         private static void OnEditorQuitting()
         {
-            EditorApplication.update -= ReconcilePlayModeState;
-            EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
-            s_IsPlayModeActive = false;
-            s_IsPlayModeChanging = false;
+            PlayModeStateTracker.UnsubscribeAndReset();
             StopServer();
         }
 
-        internal static void ReconcilePlayModeState()
-        {
-            s_IsPlayModeActive = EditorApplication.isPlaying && EditorApplication.isPlayingOrWillChangePlaymode;
-            s_IsPlayModeChanging = EditorApplication.isPlaying != EditorApplication.isPlayingOrWillChangePlaymode;
-        }
+        internal static void ReconcilePlayModeState() => PlayModeStateTracker.Reconcile();
 
         internal static void StopServer()
         {
@@ -308,11 +201,7 @@ namespace UnityLeanMcp
             {
                 DeletePortFile();
                 s_PreferredPort = AnyAvailablePort;
-                try
-                {
-                    SessionState.EraseInt(ActivePortSessionKey);
-                }
-                catch { }
+                PortFileStore.ClearPreferredPort();
             }
 
             WorkerDiagnosticsLogger.Info(UnityLeanMcpPaths.LogFile, "Socket server stopped.");
@@ -323,7 +212,7 @@ namespace UnityLeanMcp
             TcpListener listener = null;
             try
             {
-                int stickyPort = s_PreferredPort > AnyAvailablePort ? s_PreferredPort : ReadPortFile();
+                int stickyPort = s_PreferredPort > AnyAvailablePort ? s_PreferredPort : PortFileStore.Read();
                 if (IsShuttingDown())
                 {
                     return;
@@ -342,16 +231,9 @@ namespace UnityLeanMcp
 
                 int port = ((IPEndPoint) listener.LocalEndpoint).Port;
                 s_PreferredPort = port;
-                UnityLeanMcpDispatcher.Enqueue(() =>
-                {
-                    try
-                    {
-                        SessionState.SetInt(ActivePortSessionKey, port);
-                    }
-                    catch { }
-                });
+                UnityLeanMcpDispatcher.Enqueue(() => PortFileStore.SavePreferredPort(port));
 
-                while (!IsShuttingDown() && !WritePortFile(port))
+                while (!IsShuttingDown() && !PortFileStore.Write(port))
                 {
                     if (s_ShutdownEvent.WaitOne(100))
                     {
@@ -511,23 +393,6 @@ namespace UnityLeanMcp
             }
         }
 
-        private static string GetHandlerOperationKind(ICommandHandler handler)
-        {
-            if (handler is CompilationCommandHandlerBase compilationHandler)
-            {
-                return compilationHandler.Kind;
-            }
-            if (handler is RunTestsHandler)
-            {
-                return OperationKinds.Test;
-            }
-            if (handler is EvalHandler)
-            {
-                return OperationKinds.Eval;
-            }
-            return null;
-        }
-
         internal static bool ShouldExecuteDispatchedCommand(bool shutdownRequested, bool isReloading)
         {
             return !shutdownRequested && !isReloading;
@@ -551,7 +416,7 @@ namespace UnityLeanMcp
             }
 
             if (handler.IsMutating && UnityCommandGate.IsCancellationRequested(CommandHelper.ExtractOperationId(payload)) &&
-                !UnityCommandGate.IsOwnedBy(CommandHelper.ExtractOperationId(payload), GetHandlerOperationKind(handler)))
+                !UnityCommandGate.IsOwnedBy(CommandHelper.ExtractOperationId(payload), handler.OperationKind))
             {
                 writer.WriteLine("INTERRUPTION Operation was cancelled before admission.");
                 return;
@@ -564,7 +429,7 @@ namespace UnityLeanMcp
                 var active = UnityCommandGate.ReadSnapshot();
                 if (active != null)
                 {
-                    string expectedKind = GetHandlerOperationKind(handler);
+                    string expectedKind = handler.OperationKind;
                     if (active.OperationId == CommandHelper.ExtractOperationId(payload) &&
                         (expectedKind == null || string.Equals(active.Kind, expectedKind, StringComparison.OrdinalIgnoreCase)))
                     {
@@ -589,8 +454,8 @@ namespace UnityLeanMcp
                     // A live caller reissues the same ID after the transition settles.
                     writer.WriteLine("BUSY playmode");
                     writer.Flush();
-                    s_IsPlayModeActive = false;
-                    s_IsPlayModeChanging = true;
+                    IsPlayModeActive = false;
+                    IsPlayModeChanging = true;
                     EditorApplication.isPlaying = false;
                     ReconcilePlayModeState();
                     return;
@@ -652,8 +517,8 @@ namespace UnityLeanMcp
                     if (!CommandHelper.TryPreflightWorkerCommand(
                         handler,
                         payload,
-                        GetHandlerOperationKind(handler),
-                        handler is ExitHandler,
+                        handler.OperationKind,
+                        handler.IsExitCommand,
                         writer))
                     {
                         return;
@@ -669,12 +534,14 @@ namespace UnityLeanMcp
                         var finishedEvent = new ManualResetEventSlim(false);
                         object completionLock = new object();
                         bool isDisposed = false;
+                        bool isExecuting = false;
                         Exception dispatchException = null;
 
                         try
                         {
                             UnityLeanMcpDispatcher.Enqueue(() =>
                             {
+                                bool started = false;
                                 try
                                 {
                                     lock (completionLock)
@@ -683,6 +550,9 @@ namespace UnityLeanMcp
                                         {
                                             return;
                                         }
+
+                                        isExecuting = true;
+                                        started = true;
                                     }
 
                                     ExecuteMainThreadCommand(handler, payload, writer);
@@ -695,7 +565,7 @@ namespace UnityLeanMcp
                                 {
                                     lock (completionLock)
                                     {
-                                        if (!isDisposed)
+                                        if (started || !isDisposed)
                                         {
                                             try { finishedEvent.Set(); } catch (ObjectDisposedException) { }
                                         }
@@ -717,14 +587,19 @@ namespace UnityLeanMcp
                         }
                         finally
                         {
+                            bool waitForExecution;
                             lock (completionLock)
                             {
-                                if (!isDisposed)
-                                {
-                                    isDisposed = true;
-                                    finishedEvent.Dispose();
-                                }
+                                waitForExecution = isExecuting;
+                                isDisposed = true;
                             }
+
+                            if (waitForExecution)
+                            {
+                                finishedEvent.Wait();
+                            }
+
+                            finishedEvent.Dispose();
                         }
                     }
                 }
@@ -776,70 +651,6 @@ namespace UnityLeanMcp
                 $"Reloading={_isReloading}, Exception={exception}");
         }
 
-        private static bool WritePortFile(int port)
-        {
-            try
-            {
-                string path = UnityLeanMcpPaths.PortFile;
-                if (string.IsNullOrEmpty(path))
-                {
-                    return false;
-                }
-
-                string directory = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-                {
-                    Directory.CreateDirectory(directory);
-                }
-                UnityCommandGate.WriteAtomic(path, port.ToString(), "port");
-                return true;
-            }
-            catch(Exception e)
-            {
-                WorkerDiagnosticsLogger.Error(
-                    UnityLeanMcpPaths.LogFile,
-                    $"Failed to write port file: {e}");
-                return false;
-            }
-        }
-
-        internal static void DeletePortFile()
-        {
-            try
-            {
-                if(File.Exists(UnityLeanMcpPaths.PortFile))
-                {
-                    File.Delete(UnityLeanMcpPaths.PortFile);
-                }
-            }
-            catch(Exception e)
-            {
-                WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile, $"Failed to remove port file: {e}");
-            }
-        }
-
-        private static int ReadPortFile()
-        {
-            try
-            {
-                string path = UnityLeanMcpPaths.PortFile;
-                if (string.IsNullOrEmpty(path) || !File.Exists(path))
-                {
-                    return AnyAvailablePort;
-                }
-
-                string portText = WorkerThreadSnapshots.ReadFileWithRetry(path);
-                return int.TryParse(portText, out int port)
-                    ? port
-                    : AnyAvailablePort;
-            }
-            catch(Exception e)
-            {
-                WorkerDiagnosticsLogger.Warning(
-                    UnityLeanMcpPaths.LogFile,
-                    $"Failed to read port file: {e}");
-                return AnyAvailablePort;
-            }
-        }
+        internal static void DeletePortFile() => PortFileStore.Delete();
     }
 }

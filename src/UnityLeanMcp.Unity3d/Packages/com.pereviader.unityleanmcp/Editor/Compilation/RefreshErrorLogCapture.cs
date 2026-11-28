@@ -12,10 +12,6 @@ namespace UnityLeanMcp
         public const int MaxScopedDiagnosticsCount = 200;
         private const string ScopedDiagnosticsKey = "UnityLeanMcp_RefreshDiagnostics";
 
-        private static readonly Regex s_LeadingLocationRegex = new Regex(
-            @"^(?<file>(?:[a-zA-Z]:[\\/]|/|(?:Assets|Packages|[A-Za-z0-9_.\-@\+\(\)]+)[\\/])[^:\r\n'""]*?)(?:\((?<line>\d+)(?:,\s*(?<col>\d+))?\)|:(?<line>\d+)(?::(?<col>\d+))?)?:\s*(?<rest>.*)$",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
         private static readonly Regex s_TrailingShaderLocationRegex = new Regex(
             @"\bat\s+(?<file>(?:[a-zA-Z]:[\\/]|/|[A-Za-z0-9_.\-@\+\s\(\)]+[\\/])[^:\r\n'""]+?)(?:\((?<line>\d+)(?:,\s*(?<col>\d+))?\)|:(?<line>\d+)(?::(?<col>\d+))?\b)(?![/\\])",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -38,6 +34,7 @@ namespace UnityLeanMcp
         private static RefreshErrorLogCapture s_ActiveCapture;
         private static bool s_ListenerRegistered;
         private static bool s_PendingPersistence;
+        private static bool s_PendingClear;
 
         private readonly string m_OperationId;
         private bool m_Disposed;
@@ -215,41 +212,71 @@ namespace UnityLeanMcp
 
         public static void Persist()
         {
+            Exception persistException = null;
             lock (s_Lock)
             {
+                s_PendingClear = false;
                 if (s_MainThreadId == 0 || Thread.CurrentThread.ManagedThreadId != s_MainThreadId)
                 {
                     s_PendingPersistence = true;
                     return;
                 }
 
-                PersistUnderLock();
+                persistException = TryPersistUnderLock();
+            }
+
+            if (persistException != null)
+            {
+                Debug.LogError($"UnityLeanMcp: Failed to persist refresh error log diagnostics: {persistException}");
             }
         }
 
         public static void FlushPendingPersistence()
         {
+            Exception persistException = null;
             lock (s_Lock)
             {
-                if (!s_PendingPersistence || s_MainThreadId == 0 || Thread.CurrentThread.ManagedThreadId != s_MainThreadId)
+                if (s_MainThreadId == 0 || Thread.CurrentThread.ManagedThreadId != s_MainThreadId)
                 {
                     return;
                 }
 
-                PersistUnderLock();
+                if (s_PendingClear)
+                {
+                    try
+                    {
+                        SessionState.EraseString(ScopedDiagnosticsKey);
+                        s_PendingClear = false;
+                    }
+                    catch (Exception e)
+                    {
+                        persistException = e;
+                    }
+                }
+                else if (s_PendingPersistence)
+                {
+                    persistException = TryPersistUnderLock();
+                }
+            }
+
+            if (persistException != null)
+            {
+                Debug.LogError($"UnityLeanMcp: Failed to persist refresh error log diagnostics: {persistException}");
             }
         }
 
-        private static void PersistUnderLock()
+        private static Exception TryPersistUnderLock()
         {
             try
             {
                 SessionState.SetString(ScopedDiagnosticsKey, JsonUtility.ToJson(s_ScopedDiagnostics));
                 s_PendingPersistence = false;
+                s_PendingClear = false;
+                return null;
             }
             catch (Exception e)
             {
-                Debug.LogError($"UnityLeanMcp: Failed to persist refresh error log diagnostics: {e}");
+                return e;
             }
         }
 
@@ -260,6 +287,7 @@ namespace UnityLeanMcp
                 s_ActiveCapture = null;
                 s_ScopedDiagnostics = new ScopedDiagnostics { operationId = operationId };
                 s_PendingPersistence = false;
+                s_PendingClear = false;
                 try
                 {
                     if (s_MainThreadId != 0 && Thread.CurrentThread.ManagedThreadId == s_MainThreadId)
@@ -268,7 +296,7 @@ namespace UnityLeanMcp
                     }
                     else
                     {
-                        s_PendingPersistence = true;
+                        s_PendingClear = true;
                     }
                 }
                 catch { }
@@ -326,19 +354,9 @@ namespace UnityLeanMcp
             int line = 0;
             int column = 0;
 
-            var leadingMatch = s_LeadingLocationRegex.Match(msg);
-            if (leadingMatch.Success)
+            if (DiagnosticLocationParser.TryExtractLeadingLocation(msg, out file, out line, out column, out string rest))
             {
-                file = leadingMatch.Groups["file"].Value;
-                if (leadingMatch.Groups["line"].Success)
-                {
-                    line = int.TryParse(leadingMatch.Groups["line"].Value, out int parsedLine) ? parsedLine : 0;
-                }
-                if (leadingMatch.Groups["col"].Success)
-                {
-                    column = int.TryParse(leadingMatch.Groups["col"].Value, out int parsedCol) ? parsedCol : 0;
-                }
-                msg = leadingMatch.Groups["rest"].Value;
+                msg = rest;
             }
 
             if (string.IsNullOrEmpty(file) || line == 0)

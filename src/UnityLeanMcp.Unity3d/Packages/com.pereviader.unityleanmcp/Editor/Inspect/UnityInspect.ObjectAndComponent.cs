@@ -212,22 +212,15 @@ namespace UnityLeanMcp
         private static void InspectGameObject(GameObject go, int maxItems, StringBuilder sb)
         {
             string path = GetHierarchyPath(go.transform);
-            string assetPath = null;
-            try { assetPath = AssetDatabase.GetAssetPath(go); } catch { }
-
-            string goName = "Unnamed";
-            bool activeSelf = false;
-            bool activeInHierarchy = false;
-            string tag = "Untagged";
-            int layer = 0;
-            string layerName = "";
-
-            try { goName = go.name; } catch { }
-            try { activeSelf = go.activeSelf; } catch { }
-            try { activeInHierarchy = go.activeInHierarchy; } catch { }
-            try { tag = go.tag; } catch { }
-            try { layer = go.layer; } catch { }
-            try { layerName = LayerMask.LayerToName(layer); } catch { }
+            string assetPath = SafeGet<string>(() => AssetDatabase.GetAssetPath(go));
+            ReadGameObjectSummary(
+                go,
+                out string goName,
+                out bool activeSelf,
+                out bool activeInHierarchy,
+                out string tag,
+                out int layer,
+                out string layerName);
 
             sb.AppendLine($"GameObject: \"{goName}\"");
             sb.AppendLine($"  Active: {(activeSelf ? "true" : "false")} (in hierarchy: {(activeInHierarchy ? "true" : "false")})");

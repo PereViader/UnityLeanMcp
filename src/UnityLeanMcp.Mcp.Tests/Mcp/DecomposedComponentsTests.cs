@@ -193,7 +193,7 @@ public class DecomposedComponentsTests
         string canonical = Path.Combine(Path.GetTempPath(), "real_project_" + Guid.NewGuid().ToString("N"));
         string symlink = Path.Combine(Path.GetTempPath(), "link_project_" + Guid.NewGuid().ToString("N"));
 
-        UnityLeanMcp.ProjectCommandEnvelope.CustomRealPathResolver = p =>
+        UnityLeanMcp.RealPathResolver.CustomRealPathResolver = p =>
         {
             if (p.Contains("link_project_")) return canonical;
             return p;
@@ -207,7 +207,7 @@ public class DecomposedComponentsTests
         }
         finally
         {
-            UnityLeanMcp.ProjectCommandEnvelope.CustomRealPathResolver = null;
+            UnityLeanMcp.RealPathResolver.CustomRealPathResolver = null;
         }
     }
 

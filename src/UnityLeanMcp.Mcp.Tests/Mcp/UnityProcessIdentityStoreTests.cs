@@ -173,7 +173,7 @@ public sealed class UnityProcessIdentityStoreTests
             Assert.Equal(FileUnityProcessIdentityStore.ResolveRealPath(realFile), resolvedFile);
             Assert.True(FileUnityProcessIdentityStore.PathsEqual(fileLink, realFile));
             Assert.True(FileUnityProcessIdentityStore.PathsEqual(dirLink, realDir));
-            Assert.Equal(resolvedFile, UnityLeanMcp.ProjectCommandEnvelope.ResolveRealPath(fileLink));
+            Assert.Equal(resolvedFile, UnityLeanMcp.RealPathResolver.ResolveRealPath(fileLink));
         }
         finally
         {

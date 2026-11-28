@@ -37,7 +37,7 @@ namespace UnityLeanMcp
                 }
 
                 string assetsPath = Application.dataPath;
-                string rootFolder = FindRepositoryRoot(assetsPath);
+                string rootFolder = McpConfigurationWriter.FindRepositoryRoot(assetsPath);
 
                 // Ensure Antigravity plugin manifest
                 string pluginJsonPath = Path.Combine(rootFolder, ".agents", "plugins", "unity-lean-mcp", "plugin.json");
@@ -59,12 +59,12 @@ namespace UnityLeanMcp
 
                 foreach (string configPath in targetConfigs)
                 {
-                    UpdateOrWriteMcpConfig(configPath, mcpDir, "mcpServers", rootFolder);
+                    McpConfigurationWriter.UpdateOrWriteMcpConfig(configPath, mcpDir, "mcpServers", rootFolder);
                     sb.AppendLine($"• {McpConfigurationPaths.MakeRelativePath(rootFolder, configPath).Replace('\\', '/')}");
                 }
 
                 string codexConfigPath = Path.Combine(rootFolder, ".codex", "config.toml");
-                AppendCodexMcpConfig(codexConfigPath, mcpDir);
+                McpConfigurationWriter.AppendCodexMcpConfig(codexConfigPath, mcpDir);
                 sb.AppendLine($"• {McpConfigurationPaths.MakeRelativePath(rootFolder, codexConfigPath).Replace('\\', '/')}");
 
                 Debug.Log($"[UnityLeanMcp] {sb}");
@@ -160,14 +160,5 @@ namespace UnityLeanMcp
 
             return null;
         }
-
-        public static string FindRepositoryRoot(string assetsPath) => McpConfigurationWriter.FindRepositoryRoot(assetsPath);
-
-        public static void UpdateOrWriteMcpConfig(string configPath, string mcpDir,
-            string rootKey = "mcpServers", string repositoryRoot = null) =>
-            McpConfigurationWriter.UpdateOrWriteMcpConfig(configPath, mcpDir, rootKey, repositoryRoot);
-
-        public static void AppendCodexMcpConfig(string configPath, string mcpDir) =>
-            McpConfigurationWriter.AppendCodexMcpConfig(configPath, mcpDir);
     }
 }

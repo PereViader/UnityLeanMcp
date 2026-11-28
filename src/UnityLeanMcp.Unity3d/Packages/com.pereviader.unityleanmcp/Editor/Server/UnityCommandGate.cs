@@ -38,20 +38,8 @@ namespace UnityLeanMcp
 
     public static class UnityCommandGate
     {
-        [Serializable]
-        private sealed class PendingResult
-        {
-            public string Kind;
-            public string OperationId;
-            public string Path;
-            public string Json;
-        }
-
-        private const string PendingResultKey = "UnityLeanMcp_PendingResult";
-        private static volatile PendingResult s_PendingResult;
         internal static int RetryThrottleMs = 100;
-        private static long s_LastRetryTicks;
-        private const string SessionKey = "UnityLeanMcp_ActiveOp";
+        internal const string SessionKey = "UnityLeanMcp_ActiveOp";
         private static readonly object s_Lock = new object();
         // Keep cancelled IDs until domain unload so delayed dispatches and same-ID
         // retries cannot start after the caller has received NO_OPERATION.
@@ -59,136 +47,11 @@ namespace UnityLeanMcp
         private static bool s_AcceptingCancellationRequests = true;
         private static volatile ActiveOperationSnapshot s_Snapshot;
 
-        public static void InitializeMainThread()
-        {
-            lock (s_Lock)
-            {
-                s_AcceptingCancellationRequests = true;
-                string json = SessionState.GetString(SessionKey, null);
-                if (!string.IsNullOrEmpty(json))
-                {
-                    ActiveOperationSnapshot op = null;
-                    try { op = JsonUtility.FromJson<ActiveOperationSnapshot>(json); } catch { }
+        internal static object SyncLock => s_Lock;
+        internal static void AcceptCancellationRequests() => s_AcceptingCancellationRequests = true;
+        internal static void SetSnapshot(ActiveOperationSnapshot snapshot) => s_Snapshot = snapshot;
 
-                    if (op == null || string.IsNullOrEmpty(op.Kind) || !UnityLeanMcpPaths.IsValidOperationId(op.OperationId))
-                    {
-                        SessionState.EraseString(SessionKey);
-                        SessionState.EraseString(PendingResultKey);
-                        s_PendingResult = null;
-                        s_LastRetryTicks = 0;
-                        s_Snapshot = null;
-                        return;
-                    }
-
-                    s_Snapshot = op;
-                    string pendingJson = SessionState.GetString(PendingResultKey, null);
-                    if (!string.IsNullOrEmpty(pendingJson))
-                    {
-                        PendingResult pending = null;
-                        try { pending = JsonUtility.FromJson<PendingResult>(pendingJson); } catch { }
-                        if (pending != null &&
-                            UnityLeanMcpPaths.IsValidOperationId(pending.OperationId) &&
-                            !string.IsNullOrEmpty(pending.Path) &&
-                            !string.IsNullOrEmpty(pending.Kind) &&
-                            pending.OperationId == op.OperationId)
-                        {
-                            s_PendingResult = pending;
-                            s_LastRetryTicks = 0;
-                            EditorApplication.update -= RetryPendingResult;
-                            EditorApplication.update += RetryPendingResult;
-                            RetryPendingResult();
-                            return;
-                        }
-                        else
-                        {
-                            SessionState.EraseString(PendingResultKey);
-                            s_PendingResult = null;
-                        }
-                    }
-
-                    if (op.Status == OperationStatus.Interrupted)
-                    {
-                        WriteInterruptedResult(op.Kind, op.OperationId, "Operation interrupted by domain reload.");
-                        return;
-                    }
-
-                    if ((op.Kind == OperationKinds.Refresh || op.Kind == OperationKinds.Recompile) &&
-                        op.Status == OperationStatus.Requested)
-                    {
-                        WriteInterruptedResult(op.Kind, op.OperationId, "Compilation request interrupted before execution by domain reload.");
-                        return;
-                    }
-
-                    // 1. Sweep non-surviving in-domain operations (eval)
-                    if (string.Equals(op.Kind, OperationKinds.Eval, StringComparison.OrdinalIgnoreCase))
-                    {
-                        WriteInterruptedResult(op.Kind, op.OperationId, "Operation interrupted by domain reload.");
-                        return;
-                    }
-
-                    // Test Runner rebuilds its nonserialized runner registry in its own
-                    // InitializeOnLoadMethod. A false answer during bootstrap can precede
-                    // that resume, so observe only after all load initializers have run.
-                    if (string.Equals(op.Kind, OperationKinds.Test, StringComparison.OrdinalIgnoreCase))
-                    {
-                        EditorApplication.update -= RecoverTestRun;
-                        EditorApplication.update += RecoverTestRun;
-                        return;
-                    }
-
-                    if (!(string.Equals(op.Kind, OperationKinds.Refresh, StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(op.Kind, OperationKinds.Recompile, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        SessionState.EraseString(SessionKey);
-                        SessionState.EraseString(PendingResultKey);
-                        s_PendingResult = null;
-                        s_LastRetryTicks = 0;
-                        s_Snapshot = null;
-                    }
-                }
-                else
-                {
-                    SessionState.EraseString(PendingResultKey);
-                    s_PendingResult = null;
-                    s_LastRetryTicks = 0;
-                    s_Snapshot = null;
-                }
-            }
-        }
-
-        private static void RecoverTestRun()
-        {
-            var operation = s_Snapshot;
-            if (operation == null || operation.Kind != OperationKinds.Test || HasPendingResult(operation.OperationId))
-            {
-                EditorApplication.update -= RecoverTestRun;
-                return;
-            }
-            if (!RunTestsHandler.TryGetTestRunnerActiveState(out bool isActive)) return;
-            if (isActive)
-            {
-                return;
-            }
-            EditorApplication.update -= RecoverTestRun;
-            if (!isActive)
-            {
-                string coveragePhase = CoverageLifecycleManager.GetCoverageAttemptPhase(operation.OperationId);
-                if (CoverageAttemptPhase.IsPreparationPhase(coveragePhase))
-                {
-                    RunTestsHandler.ScheduleCoveragePreparation(operation.OperationId);
-                    return;
-                }
-
-                if (operation.Status == OperationStatus.Cancelling || RunTestsHandler.IsCancellationRequested(operation.OperationId))
-                {
-                    RunTestsHandler.WriteCancelledResult(operation.OperationId);
-                }
-                else
-                {
-                    WriteInterruptedResult(OperationKinds.Test, operation.OperationId, "Test run was interrupted by an unexpected domain reload.");
-                }
-            }
-        }
+        public static void InitializeMainThread() => DomainReloadRecovery.InitializeMainThread();
 
         // Called lock-free from background worker threads
         public static ActiveOperationSnapshot ReadSnapshot() => s_Snapshot;
@@ -312,16 +175,10 @@ namespace UnityLeanMcp
             {
                 if (s_Snapshot != null && (string.IsNullOrEmpty(opId) || s_Snapshot.OperationId == opId))
                 {
-                    if (s_PendingResult != null && (string.IsNullOrEmpty(opId) || s_PendingResult.OperationId == opId))
-                    {
-                        SessionState.EraseString(PendingResultKey);
-                        s_PendingResult = null;
-                        s_LastRetryTicks = 0;
-                        EditorApplication.update -= RetryPendingResult;
-                    }
+                    PendingResultPublisher.ResetIfMatching(opId);
                     if (string.Equals(s_Snapshot.Kind, OperationKinds.Test, StringComparison.OrdinalIgnoreCase))
                     {
-                        EditorApplication.update -= RecoverTestRun;
+                        DomainReloadRecovery.Unsubscribe();
                     }
                     // Safe publication ordering: Erase native SessionState first, then clear volatile snapshot
                     SessionState.EraseString(SessionKey);
@@ -336,14 +193,11 @@ namespace UnityLeanMcp
             {
                 s_CancellationRequests.Clear();
                 s_AcceptingCancellationRequests = true;
-                EditorApplication.update -= RetryPendingResult;
-                EditorApplication.update -= RecoverTestRun;
+                PendingResultPublisher.ResetInMemoryAndSession();
+                DomainReloadRecovery.Unsubscribe();
                 RunTestsHandler.StopActiveRunMonitoring(null);
-                SessionState.EraseString(PendingResultKey);
                 CoverageLifecycleManager.ClearCoverageAttempt();
                 CoverageLifecycleManager.ClearCapturedCoverage();
-                s_PendingResult = null;
-                s_LastRetryTicks = 0;
                 SessionState.EraseString(SessionKey);
                 s_Snapshot = null;
             }
@@ -357,127 +211,11 @@ namespace UnityLeanMcp
             return kind == null || string.Equals(snap.Kind, kind, StringComparison.OrdinalIgnoreCase);
         }
 
-        // Native SessionState retains the exact completed result across domain reloads.
-        // Each Editor tick makes a bounded I/O attempt; ownership remains held on failure.
-        internal static void PublishResult(string kind, string opId, string path, string json)
-        {
-            lock (s_Lock)
-            {
-                if (!IsOwnedBy(opId, kind)) return;
-                if (s_PendingResult != null && s_PendingResult.OperationId == opId) return;
-                var pending = new PendingResult { Kind = kind, OperationId = opId, Path = path, Json = json };
-                SessionState.SetString(PendingResultKey, JsonUtility.ToJson(pending));
-                s_PendingResult = pending;
-                s_LastRetryTicks = 0;
-                EditorApplication.update -= RetryPendingResult;
-                EditorApplication.update += RetryPendingResult;
-            }
-            RetryPendingResult();
-        }
+        internal static void PublishResult(string kind, string opId, string path, string json) =>
+            PendingResultPublisher.Publish(kind, opId, path, json);
 
-        internal static bool HasPendingResult(string opId)
-        {
-            var pending = s_PendingResult;
-            return pending != null && pending.OperationId == opId;
-        }
-
-        private static void RetryPendingResult()
-        {
-            var pending = s_PendingResult;
-            if (pending == null) return;
-
-            if (!UnityLeanMcpPaths.IsValidOperationId(pending.OperationId))
-            {
-                WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile,
-                    "Discarding invalid pending result for " + pending.Kind + " " + pending.OperationId);
-                ClearPendingResultAndComplete(pending.OperationId);
-                return;
-            }
-
-            if (pending.Kind == OperationKinds.Test)
-            {
-                try
-                {
-                    CoverageCompletionOutcome coverageOutcome = RunTestsHandler.CompleteCoverageForTerminalResult(pending.OperationId);
-                    if (coverageOutcome.HasOutcome)
-                    {
-                        if (coverageOutcome.IsPending)
-                            return;
-                        IncludeCoverageOutcome(pending, coverageOutcome);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile,
-                        "Coverage completion will retry for " + pending.Kind + " " + pending.OperationId + ": " + ex.Message);
-                    return;
-                }
-            }
-
-            long now = Stopwatch.GetTimestamp();
-            if (RetryThrottleMs > 0 && s_LastRetryTicks > 0)
-            {
-                double elapsedMs = (now - s_LastRetryTicks) * 1000.0 / Stopwatch.Frequency;
-                if (elapsedMs < RetryThrottleMs)
-                    return;
-            }
-            s_LastRetryTicks = now;
-
-            try
-            {
-                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(pending.Path));
-                WriteAtomic(pending.Path, pending.Json, pending.OperationId, attempts: 1);
-                if (pending.Kind == OperationKinds.Test)
-                {
-                    TryWriteStaticHistory(UnityLeanMcpPaths.TestResultsFile, pending.Json, pending.OperationId);
-                    RunTestsHandler.CleanupTestRun(pending.OperationId);
-                }
-                else if (pending.Kind == OperationKinds.Refresh || pending.Kind == OperationKinds.Recompile)
-                {
-                    TryWriteStaticHistory(UnityLeanMcpPaths.RefreshResultFile, pending.Json, pending.OperationId);
-                }
-                ClearPendingResultAndComplete(pending.OperationId);
-            }
-            catch (Exception ex)
-            {
-                WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile,
-                    "Terminal result publication will retry for " + pending.Kind + " " + pending.OperationId + ": " + ex.Message);
-            }
-        }
-
-        private static void ClearPendingResultAndComplete(string operationId)
-        {
-            lock (s_Lock)
-            {
-                if (s_PendingResult != null && s_PendingResult.OperationId == operationId)
-                {
-                    SessionState.EraseString(PendingResultKey);
-                    s_PendingResult = null;
-                    s_LastRetryTicks = 0;
-                    EditorApplication.update -= RetryPendingResult;
-                }
-                if (!string.IsNullOrEmpty(operationId))
-                {
-                    Complete(operationId);
-                }
-            }
-        }
-
-        private static void IncludeCoverageOutcome(PendingResult pending, CoverageCompletionOutcome outcome)
-        {
-            string status = outcome.ToProtocolStatus();
-            if (string.IsNullOrEmpty(status)) return;
-            string message = outcome.Message ?? "";
-            UnityTestRunResult result;
-            try { result = JsonUtility.FromJson<UnityTestRunResult>(pending.Json); }
-            catch { return; }
-            if (result == null || (result.coverageStatus == status && result.coverageMessage == message))
-                return;
-            result.coverageStatus = status;
-            result.coverageMessage = message;
-            pending.Json = JsonUtility.ToJson(result, true);
-            SessionState.SetString(PendingResultKey, JsonUtility.ToJson(pending));
-        }
+        internal static bool HasPendingResult(string opId) =>
+            PendingResultPublisher.HasPendingResult(opId);
 
 #nullable enable
         internal static Action<string, string, string>? WriteAtomicHook;
@@ -491,45 +229,7 @@ namespace UnityLeanMcp
                 return;
             }
 
-            string tempPath = path + "." + (operationId ?? Guid.NewGuid().ToString("N")) + ".tmp";
-            try
-            {
-                File.WriteAllText(tempPath, content, new UTF8Encoding(false));
-                Exception lastException = null;
-                for (int i = 0; i < attempts; i++)
-                {
-                    try
-                    {
-                        UnityLeanMcpStaticHistoryWriter.MoveWithOverwrite(tempPath, path);
-                        return;
-                    }
-                    catch (IOException ex)
-                    {
-                        lastException = ex;
-                        if (i < attempts - 1)
-                        {
-                            System.Threading.Thread.Sleep(10);
-                        }
-                    }
-                    catch (UnauthorizedAccessException ex)
-                    {
-                        lastException = ex;
-                        if (i < attempts - 1)
-                        {
-                            System.Threading.Thread.Sleep(10);
-                        }
-                    }
-                }
-
-                throw new IOException($"Failed to atomically write '{path}' after {attempts} attempts.", lastException);
-            }
-            finally
-            {
-                if (File.Exists(tempPath))
-                {
-                    try { File.Delete(tempPath); } catch { }
-                }
-            }
+            AtomicFileWriter.Write(path, content, operationId, attempts);
         }
 
         /// <summary>
@@ -548,7 +248,7 @@ namespace UnityLeanMcp
             return false;
         }
 
-        private static void WriteInterruptedResult(string kind, string opId, string message)
+        internal static void WriteInterruptedResult(string kind, string opId, string message)
         {
             Update(opId, OperationStatus.Interrupted);
             string path = UnityLeanMcpPaths.GetResultFilePath(kind, opId);

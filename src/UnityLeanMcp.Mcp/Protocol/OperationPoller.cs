@@ -213,7 +213,7 @@ public class OperationPoller : IOperationPoller
 
                     if (pollResp.StartsWith("BUSY", StringComparison.OrdinalIgnoreCase))
                     {
-                        var busyInfo = UnityClient.ParseBusyResponse(pollResp);
+                        var busyInfo = ProtocolCodec.ParseBusyResponse(pollResp);
                         if (busyInfo.isCompilation)
                         {
                             // Ongoing compilation/refresh; continue polling until compilation finishes and settles

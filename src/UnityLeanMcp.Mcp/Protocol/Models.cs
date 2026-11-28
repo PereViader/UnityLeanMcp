@@ -211,26 +211,6 @@ public class UnityEvalResult : UnityOperationResult
     public bool RefreshSkippedDueToPlayMode { get; set; }
 }
 
-public class UnityCompilationException : System.Exception
-{
-    public List<string> ErrorLines { get; }
-    public UnityCompilationException(string message, List<string> errorLines) : base(message)
-    {
-        ErrorLines = errorLines;
-    }
-}
-
-public class StructuredCompilerDiagnostic
-{
-    public string File { get; set; } = "";
-    public int Line { get; set; }
-    public int Column { get; set; }
-    public string Severity { get; set; } = "";
-    public string Code { get; set; } = "";
-    public string Message { get; set; } = "";
-    public string? Assembly { get; set; }
-}
-
 public class GetCoverageArgs
 {
     [JsonPropertyName("paths")]

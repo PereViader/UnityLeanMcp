@@ -5,14 +5,7 @@ internal static class TestModeParser
     internal const string InvalidModeMessage =
         "Invalid test mode. Expected one of: editmode or playmode. The mode must not be blank.";
 
-    internal const string RemovedAllModeMessage =
-        "The 'all' test mode has been removed. Tests must explicitly specify 'editmode' (for unit tests and editor utilities) or 'playmode' (for integration tests and tests requiring scene loading or MonoBehaviour lifecycle).";
-
-    internal static string GetInvalidModeMessage(string? mode)
-    {
-        string normalized = mode?.Trim().ToLowerInvariant() ?? string.Empty;
-        return normalized == "all" ? RemovedAllModeMessage : InvalidModeMessage;
-    }
+    internal static string GetInvalidModeMessage(string? mode) => InvalidModeMessage;
 
     internal static bool TryNormalize(string? mode, out string normalizedMode, out string? errorMessage)
     {

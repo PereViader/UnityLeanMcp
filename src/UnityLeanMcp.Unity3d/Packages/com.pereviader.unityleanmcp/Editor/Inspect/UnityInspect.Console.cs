@@ -137,6 +137,25 @@ namespace UnityLeanMcp
             }
         }
 
+        private sealed class ConsoleCollectionState
+        {
+            public readonly LinkedList<CollapsedConsoleEntry> CollapsedList = new LinkedList<CollapsedConsoleEntry>();
+            public readonly Dictionary<CollapsedConsoleKey, LinkedListNode<CollapsedConsoleEntry>> NodeByKey =
+                new Dictionary<CollapsedConsoleKey, LinkedListNode<CollapsedConsoleEntry>>();
+            public int TotalEntryCount;
+            public int TotalErrors;
+            public int TotalWarnings;
+            public int TotalLogs;
+            public int SkippedInternalErrors;
+            public int SkippedInternalWarnings;
+            public int SkippedInternalLogs;
+            public bool HasCountsByType;
+            public int UnfilteredErrors;
+            public int UnfilteredWarnings;
+            public int UnfilteredLogs;
+            public string FilteringText;
+        }
+
         /// <summary>
         /// Reads and formats entries currently in the Unity Console without mutating Console state.
         /// Identical entries are always collapsed with occurrence counts prefixed at the start of the line.
@@ -159,25 +178,41 @@ namespace UnityLeanMcp
             }
 
             maxItems = Math.Max(1, maxItems);
+            if (!TryCollectConsoleEntries(api, severity, filter, out ConsoleCollectionState state, out string errorResult))
+            {
+                return errorResult;
+            }
+
+            string uiFilterNote = BuildConsoleUiFilterNote(
+                state.HasCountsByType,
+                state.UnfilteredErrors,
+                state.UnfilteredWarnings,
+                state.UnfilteredLogs,
+                state.TotalErrors + state.SkippedInternalErrors,
+                state.TotalWarnings + state.SkippedInternalWarnings,
+                state.TotalLogs + state.SkippedInternalLogs,
+                state.FilteringText);
+
+            if (state.TotalEntryCount == 0 || state.CollapsedList.Count == 0)
+            {
+                return FormatEmptyConsoleResult(state, uiFilterNote);
+            }
+
+            return FormatConsoleEntriesResult(state, uiFilterNote, maxItems, includeStackTrace);
+        }
+
+        private static bool TryCollectConsoleEntries(
+            LogEntriesApi api,
+            ConsoleSeverity severity,
+            string filter,
+            out ConsoleCollectionState state,
+            out string errorResult)
+        {
+            state = new ConsoleCollectionState();
+            errorResult = null;
             Regex filterRegex = BuildConsoleFilterRegex(filter);
-
-            var collapsedList = new LinkedList<CollapsedConsoleEntry>();
-            var collapsedNodeByKey = new Dictionary<CollapsedConsoleKey, LinkedListNode<CollapsedConsoleEntry>>();
-
-            int totalEntryCount = 0;
-            int totalErrors = 0;
-            int totalWarnings = 0;
-            int totalLogs = 0;
-            int skippedInternalErrors = 0;
-            int skippedInternalWarnings = 0;
-            int skippedInternalLogs = 0;
-            bool hasCountsByType = false;
-            int unfilteredErrors = 0;
-            int unfilteredWarnings = 0;
-            int unfilteredLogs = 0;
-            string filteringText = null;
-
             bool started = false;
+
             try
             {
                 api.StartGettingEntries();
@@ -187,7 +222,6 @@ namespace UnityLeanMcp
                 if (rawCount > 0)
                 {
                     object entryInstance = Activator.CreateInstance(api.LogEntryType);
-
                     for (int i = 0; i < rawCount; i++)
                     {
                         if (!api.GetEntryInternal(i, entryInstance))
@@ -195,166 +229,162 @@ namespace UnityLeanMcp
                             continue;
                         }
 
-                        int mode = api.ReadMode(entryInstance);
-                        ConsoleSeverity entrySeverity = MapModeToSeverity(mode);
+                        ConsoleSeverity entrySeverity = MapModeToSeverity(api.ReadMode(entryInstance));
                         int count = ReadEntryCount(api, i);
                         string rawMessage = api.ReadMessage(entryInstance);
 
                         if (IsInternalHarnessLog(rawMessage))
                         {
-                            switch (entrySeverity)
-                            {
-                                case ConsoleSeverity.Error:
-                                    skippedInternalErrors += count;
-                                    break;
-                                case ConsoleSeverity.Warning:
-                                    skippedInternalWarnings += count;
-                                    break;
-                                default:
-                                    skippedInternalLogs += count;
-                                    break;
-                            }
+                            IncrementSeverityCount(entrySeverity, count, ref state.SkippedInternalErrors, ref state.SkippedInternalWarnings, ref state.SkippedInternalLogs);
                             continue;
                         }
 
-                        totalEntryCount += count;
-                        switch (entrySeverity)
-                        {
-                            case ConsoleSeverity.Error:
-                                totalErrors += count;
-                                break;
-                            case ConsoleSeverity.Warning:
-                                totalWarnings += count;
-                                break;
-                            default:
-                                totalLogs += count;
-                                break;
-                        }
+                        state.TotalEntryCount += count;
+                        IncrementSeverityCount(entrySeverity, count, ref state.TotalErrors, ref state.TotalWarnings, ref state.TotalLogs);
 
                         if ((entrySeverity & severity) == 0)
                         {
                             continue;
                         }
 
-                        string rawFile = api.ReadFile(entryInstance);
-                        int line = api.ReadLine(entryInstance);
-
-                        ExtractTimestampAndSplitMessage(
-                            rawMessage,
-                            out string timestamp,
-                            out string primaryMessage,
-                            out string stackTrace);
-
-                        string normalizedFile = NormalizeConsoleFilePath(rawFile);
-                        if (string.IsNullOrEmpty(normalizedFile) && !string.IsNullOrEmpty(stackTrace))
-                        {
-                            TryExtractLocationFromStackTrace(stackTrace, out normalizedFile, out line);
-                        }
-
-                        if (!string.IsNullOrEmpty(filter) &&
-                            !MatchesWildcardOrSubstring(primaryMessage, filter, filterRegex) &&
-                            !MatchesWildcardOrSubstring(stackTrace, filter, filterRegex) &&
-                            !MatchesWildcardOrSubstring(normalizedFile, filter, filterRegex))
-                        {
-                            continue;
-                        }
-
-                        var key = new CollapsedConsoleKey(entrySeverity, primaryMessage, stackTrace, normalizedFile, line);
-                        if (collapsedNodeByKey.TryGetValue(key, out LinkedListNode<CollapsedConsoleEntry> existingNode))
-                        {
-                            CollapsedConsoleEntry existing = existingNode.Value;
-                            existing.Count += count;
-                            if (!string.IsNullOrEmpty(timestamp))
-                            {
-                                existing.Timestamp = timestamp;
-                            }
-                            collapsedList.Remove(existingNode);
-                            collapsedList.AddLast(existingNode);
-                        }
-                        else
-                        {
-                            var node = collapsedList.AddLast(new CollapsedConsoleEntry(
-                                entrySeverity,
-                                primaryMessage,
-                                stackTrace,
-                                normalizedFile,
-                                line,
-                                timestamp,
-                                count));
-                            collapsedNodeByKey[key] = node;
-                        }
+                        TryAddFilteredConsoleEntry(api, entryInstance, entrySeverity, count, rawMessage, filter, filterRegex, state);
                     }
                 }
 
-                hasCountsByType = TryReadCountsByType(api, out unfilteredErrors, out unfilteredWarnings, out unfilteredLogs);
-                filteringText = TryReadFilteringText(api);
+                state.HasCountsByType = TryReadCountsByType(api, out state.UnfilteredErrors, out state.UnfilteredWarnings, out state.UnfilteredLogs);
+                state.FilteringText = TryReadFilteringText(api);
+                return true;
             }
             catch (Exception ex)
             {
                 Exception root = ex is TargetInvocationException tie && tie.InnerException != null
                     ? tie.InnerException
                     : ex;
-                return $"(Unity Console inspection failed: {root.GetType().Name}: {root.Message})";
+                errorResult = $"(Unity Console inspection failed: {root.GetType().Name}: {root.Message})";
+                return false;
             }
             finally
             {
                 if (started)
                 {
-                    try
-                    {
-                        api.EndGettingEntries();
-                    }
-                    catch
-                    {
-                    }
+                    try { api.EndGettingEntries(); } catch { }
                 }
             }
+        }
 
-            string uiFilterNote = BuildConsoleUiFilterNote(
-                hasCountsByType,
-                unfilteredErrors,
-                unfilteredWarnings,
-                unfilteredLogs,
-                totalErrors + skippedInternalErrors,
-                totalWarnings + skippedInternalWarnings,
-                totalLogs + skippedInternalLogs,
-                filteringText);
+        private static void IncrementSeverityCount(
+            ConsoleSeverity severity,
+            int count,
+            ref int errors,
+            ref int warnings,
+            ref int logs)
+        {
+            switch (severity)
+            {
+                case ConsoleSeverity.Error:
+                    errors += count;
+                    break;
+                case ConsoleSeverity.Warning:
+                    warnings += count;
+                    break;
+                default:
+                    logs += count;
+                    break;
+            }
+        }
 
-            if (totalEntryCount == 0)
+        private static void TryAddFilteredConsoleEntry(
+            LogEntriesApi api,
+            object entryInstance,
+            ConsoleSeverity entrySeverity,
+            int count,
+            string rawMessage,
+            string filter,
+            Regex filterRegex,
+            ConsoleCollectionState state)
+        {
+            string rawFile = api.ReadFile(entryInstance);
+            int line = api.ReadLine(entryInstance);
+
+            ExtractTimestampAndSplitMessage(rawMessage, out string timestamp, out string primaryMessage, out string stackTrace);
+
+            string normalizedFile = NormalizeConsoleFilePath(rawFile);
+            if (string.IsNullOrEmpty(normalizedFile) && !string.IsNullOrEmpty(stackTrace))
+            {
+                TryExtractLocationFromStackTrace(stackTrace, out normalizedFile, out line);
+            }
+
+            if (!string.IsNullOrEmpty(filter) &&
+                !MatchesWildcardOrSubstring(primaryMessage, filter, filterRegex) &&
+                !MatchesWildcardOrSubstring(stackTrace, filter, filterRegex) &&
+                !MatchesWildcardOrSubstring(normalizedFile, filter, filterRegex))
+            {
+                return;
+            }
+
+            var key = new CollapsedConsoleKey(entrySeverity, primaryMessage, stackTrace, normalizedFile, line);
+            if (state.NodeByKey.TryGetValue(key, out LinkedListNode<CollapsedConsoleEntry> existingNode))
+            {
+                CollapsedConsoleEntry existing = existingNode.Value;
+                existing.Count += count;
+                if (!string.IsNullOrEmpty(timestamp))
+                {
+                    existing.Timestamp = timestamp;
+                }
+                state.CollapsedList.Remove(existingNode);
+                state.CollapsedList.AddLast(existingNode);
+                return;
+            }
+
+            var node = state.CollapsedList.AddLast(new CollapsedConsoleEntry(
+                entrySeverity,
+                primaryMessage,
+                stackTrace,
+                normalizedFile,
+                line,
+                timestamp,
+                count));
+            state.NodeByKey[key] = node;
+        }
+
+        private static string FormatEmptyConsoleResult(ConsoleCollectionState state, string uiFilterNote)
+        {
+            if (state.TotalEntryCount == 0)
             {
                 return string.IsNullOrEmpty(uiFilterNote)
                     ? "(No entries in Unity Console)"
-                    : string.Format(
-                        CultureInfo.InvariantCulture,
-                        "(No visible entries in Unity Console; {0})",
-                        uiFilterNote);
+                    : string.Format(CultureInfo.InvariantCulture, "(No visible entries in Unity Console; {0})", uiFilterNote);
             }
 
-            if (collapsedList.Count == 0)
+            if (string.IsNullOrEmpty(uiFilterNote))
             {
-                if (string.IsNullOrEmpty(uiFilterNote))
-                {
-                    return string.Format(
-                        CultureInfo.InvariantCulture,
-                        "(No Console entries matched; {0} total in Console: {1} error, {2} warning, {3} log)",
-                        totalEntryCount,
-                        totalErrors,
-                        totalWarnings,
-                        totalLogs);
-                }
-
                 return string.Format(
                     CultureInfo.InvariantCulture,
-                    "(No Console entries matched; {0} total in Console: {1} error, {2} warning, {3} log; {4})",
-                    totalEntryCount,
-                    totalErrors,
-                    totalWarnings,
-                    totalLogs,
-                    uiFilterNote);
+                    "(No Console entries matched; {0} total in Console: {1} error, {2} warning, {3} log)",
+                    state.TotalEntryCount,
+                    state.TotalErrors,
+                    state.TotalWarnings,
+                    state.TotalLogs);
             }
 
-            int startIndex = Math.Max(0, collapsedList.Count - maxItems);
-            int shownCount = collapsedList.Count - startIndex;
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "(No Console entries matched; {0} total in Console: {1} error, {2} warning, {3} log; {4})",
+                state.TotalEntryCount,
+                state.TotalErrors,
+                state.TotalWarnings,
+                state.TotalLogs,
+                uiFilterNote);
+        }
+
+        private static string FormatConsoleEntriesResult(
+            ConsoleCollectionState state,
+            string uiFilterNote,
+            int maxItems,
+            bool includeStackTrace)
+        {
+            int startIndex = Math.Max(0, state.CollapsedList.Count - maxItems);
+            int shownCount = state.CollapsedList.Count - startIndex;
             bool truncated = startIndex > 0;
 
             var sb = new StringBuilder();
@@ -362,11 +392,11 @@ namespace UnityLeanMcp
                 CultureInfo.InvariantCulture,
                 "Console entries ({0} shown, {1} unique matched of {2} total; {3} error, {4} warning, {5} log)",
                 shownCount,
-                collapsedList.Count,
-                totalEntryCount,
-                totalErrors,
-                totalWarnings,
-                totalLogs);
+                state.CollapsedList.Count,
+                state.TotalEntryCount,
+                state.TotalErrors,
+                state.TotalWarnings,
+                state.TotalLogs);
             if (!string.IsNullOrEmpty(uiFilterNote))
             {
                 sb.Append(" [");
@@ -381,7 +411,7 @@ namespace UnityLeanMcp
             }
 
             int currentIndex = 0;
-            foreach (CollapsedConsoleEntry entry in collapsedList)
+            foreach (CollapsedConsoleEntry entry in state.CollapsedList)
             {
                 if (currentIndex >= startIndex)
                 {

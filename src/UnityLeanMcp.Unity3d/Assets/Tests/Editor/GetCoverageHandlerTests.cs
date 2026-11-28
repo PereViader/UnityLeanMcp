@@ -15,10 +15,10 @@ namespace UnityLeanMcpTests
         public void CoverageFiltersPreserveCaseDistinctUnixSourcePaths()
         {
             bool windows = Path.DirectorySeparatorChar == '\\';
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/foo.cs", new List<string> { "Assets/Foo.cs" }), Is.EqualTo(windows));
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/child/Foo.cs", new List<string> { "Assets/Child/" }), Is.EqualTo(windows));
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/foo.cs", new List<string> { "Assets/Foo.cs" }), Is.EqualTo(windows));
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/child/Foo.cs", new List<string> { "Assets/Child/" }), Is.EqualTo(windows));
             if (!windows)
-                Assert.That(GetCoverageHandler.NormalizePathRelativeToProject("/tmp/Project/Assets/Foo.cs", "/tmp/project"),
+                Assert.That(RealPathResolver.NormalizePathRelativeToProject("/tmp/Project/Assets/Foo.cs", "/tmp/project"),
                     Is.EqualTo("tmp/Project/Assets/Foo.cs"));
         }
 
@@ -61,7 +61,7 @@ namespace UnityLeanMcpTests
         [TestCase("./Assets/Scripts/Player.cs", "Assets/Scripts/Player.cs")]
         public void NormalizePathRelativeToProject_HandlesVariousPathShapes(string input, string expected)
         {
-            string actual = GetCoverageHandler.NormalizePathRelativeToProject(input, DummyProjectRoot);
+            string actual = RealPathResolver.NormalizePathRelativeToProject(input, DummyProjectRoot);
             Assert.That(actual, Is.EqualTo(expected));
         }
 
@@ -74,11 +74,11 @@ namespace UnityLeanMcpTests
             File.WriteAllText(Path.Combine(root, "Assets", "Player.cs"), "// fixture");
             try
             {
-                Assert.That(GetCoverageHandler.TryResolveExistingPath(requested, root, out _), Is.True);
-                string filter = GetCoverageHandler.NormalizePathRelativeToProject(requested, root);
+                Assert.That(RealPathResolver.TryResolveExistingPath(requested, root, out _), Is.True);
+                string filter = RealPathResolver.NormalizePathRelativeToProject(requested, root);
                 if (!filter.EndsWith(".cs")) filter += "/";
-                Assert.That(GetCoverageHandler.MatchesAnyFilter(source, new List<string> { filter }), Is.True);
-                Assert.That(GetCoverageHandler.MatchesAnyFilter("AssetsOther/Player.cs", new List<string> { filter }), Is.False);
+                Assert.That(RealPathResolver.MatchesAnyFilter(source, new List<string> { filter }), Is.True);
+                Assert.That(RealPathResolver.MatchesAnyFilter("AssetsOther/Player.cs", new List<string> { filter }), Is.False);
             }
             finally { Directory.Delete(root, true); }
         }
@@ -99,29 +99,29 @@ namespace UnityLeanMcpTests
         public void MatchesAnyFilter_WhenFilterIsEmptyOrRoot_MatchesAllProjectFiles()
         {
             var filters = new List<string> { "" };
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/Scripts/Player.cs", filters), Is.True);
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Packages/com.foo/Runtime/Bar.cs", filters), Is.True);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/Scripts/Player.cs", filters), Is.True);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Packages/com.foo/Runtime/Bar.cs", filters), Is.True);
 
             var rootSlashFilters = new List<string> { "/" };
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/Scripts/Player.cs", rootSlashFilters), Is.True);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/Scripts/Player.cs", rootSlashFilters), Is.True);
         }
 
         [Test]
         public void MatchesAnyFilter_WhenDirectoryFilter_MatchesSubdirectoriesOnly()
         {
             var filters = new List<string> { "Assets/Scripts/" };
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/Scripts/Player.cs", filters), Is.True);
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/Scripts/Combat/Sword.cs", filters), Is.True);
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/ScriptsOther/Enemy.cs", filters), Is.False);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/Scripts/Player.cs", filters), Is.True);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/Scripts/Combat/Sword.cs", filters), Is.True);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/ScriptsOther/Enemy.cs", filters), Is.False);
         }
 
         [Test]
         public void MatchesAnyFilter_WhenExactFileFilter_MatchesExactFileOnly()
         {
             var filters = new List<string> { "Assets/Scripts/Player.cs" };
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/Scripts/Player.cs", filters), Is.True);
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/Scripts/Player.cs.bak", filters), Is.False);
-            Assert.That(GetCoverageHandler.MatchesAnyFilter("Assets/Scripts/Other.cs", filters), Is.False);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/Scripts/Player.cs", filters), Is.True);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/Scripts/Player.cs.bak", filters), Is.False);
+            Assert.That(RealPathResolver.MatchesAnyFilter("Assets/Scripts/Other.cs", filters), Is.False);
         }
 
         [Test]
@@ -138,22 +138,22 @@ namespace UnityLeanMcpTests
                 string normProjectRoot = tempDir.Replace('\\', '/').TrimEnd('/') + "/";
 
                 // Relative without leading slash
-                bool found1 = GetCoverageHandler.TryResolveExistingPath("Assets/TestScript.cs", normProjectRoot, out string full1);
+                bool found1 = RealPathResolver.TryResolveExistingPath("Assets/TestScript.cs", normProjectRoot, out string full1);
                 Assert.That(found1, Is.True);
                 Assert.That(File.Exists(full1), Is.True);
 
                 // Relative with leading slash
-                bool found2 = GetCoverageHandler.TryResolveExistingPath("/Assets/TestScript.cs", normProjectRoot, out string full2);
+                bool found2 = RealPathResolver.TryResolveExistingPath("/Assets/TestScript.cs", normProjectRoot, out string full2);
                 Assert.That(found2, Is.True);
                 Assert.That(File.Exists(full2), Is.True);
 
                 // Current directory
-                bool found3 = GetCoverageHandler.TryResolveExistingPath(".", normProjectRoot, out string full3);
+                bool found3 = RealPathResolver.TryResolveExistingPath(".", normProjectRoot, out string full3);
                 Assert.That(found3, Is.True);
                 Assert.That(Directory.Exists(full3), Is.True);
 
                 // Non-existent path
-                bool found4 = GetCoverageHandler.TryResolveExistingPath("Assets/NonExistent.cs", normProjectRoot, out _);
+                bool found4 = RealPathResolver.TryResolveExistingPath("Assets/NonExistent.cs", normProjectRoot, out _);
                 Assert.That(found4, Is.False);
             }
             finally
@@ -165,7 +165,7 @@ namespace UnityLeanMcpTests
         [Test]
         public void GetDeclaredMethodsAndConstructors_WhenTypeHasStaticAndInstanceConstructors_CapturesEachExactlyOnce()
         {
-            var methods = GetCoverageHandler.GetDeclaredMethodsAndConstructors(typeof(TypeWithStaticAndInstanceCtors));
+            var methods = CoverageSequencePointHarvester.GetDeclaredMethodsAndConstructors(typeof(TypeWithStaticAndInstanceCtors));
 
             // Verify no duplicates
             Assert.That(methods.Count, Is.EqualTo(new HashSet<System.Reflection.MethodBase>(methods).Count));
@@ -184,7 +184,7 @@ namespace UnityLeanMcpTests
         [Test]
         public void GetDeclaredMethodsAndConstructors_WhenTypeHasNoStaticConstructor_DoesNotEmitCctor()
         {
-            var methods = GetCoverageHandler.GetDeclaredMethodsAndConstructors(typeof(TypeWithOnlyInstanceCtor));
+            var methods = CoverageSequencePointHarvester.GetDeclaredMethodsAndConstructors(typeof(TypeWithOnlyInstanceCtor));
 
             Assert.That(methods.Count, Is.EqualTo(new HashSet<System.Reflection.MethodBase>(methods).Count));
             Assert.That(methods.FindAll(m => m.Name == ".cctor").Count, Is.EqualTo(0));
@@ -194,7 +194,7 @@ namespace UnityLeanMcpTests
         [Test]
         public void GetAllMethodsAndConstructorsRecursive_AsyncMethods_DiscoversKickOffAndStateMachines()
         {
-            var methods = GetCoverageHandler.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithAsyncMethods));
+            var methods = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithAsyncMethods));
 
             // Verify kick-off methods exist
             Assert.That(methods.Exists(m => m.Name == nameof(TypeWithAsyncMethods.AsyncVoidMethod)), Is.True);
@@ -212,7 +212,7 @@ namespace UnityLeanMcpTests
         [Test]
         public void GetAllMethodsAndConstructorsRecursive_Iterators_DiscoversKickOffAndIteratorTypes()
         {
-            var methods = GetCoverageHandler.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithIterators));
+            var methods = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithIterators));
 
             Assert.That(methods.Exists(m => m.Name == nameof(TypeWithIterators.YieldEnumeratorMethod)), Is.True);
             Assert.That(methods.Exists(m => m.Name == nameof(TypeWithIterators.YieldEnumerableMethod)), Is.True);
@@ -225,7 +225,7 @@ namespace UnityLeanMcpTests
         [Test]
         public void GetAllMethodsAndConstructorsRecursive_LambdasAndClosures_DiscoversNestedAndNestedNestedLambdas()
         {
-            var methods = GetCoverageHandler.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithLambdas));
+            var methods = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithLambdas));
 
             // Declaring methods
             Assert.That(methods.Exists(m => m.Name == nameof(TypeWithLambdas.SimpleLambdaMethod)), Is.True);
@@ -242,7 +242,7 @@ namespace UnityLeanMcpTests
         [Test]
         public void GetAllMethodsAndConstructorsRecursive_PropertiesAndEvents_DiscoversAllAccessors()
         {
-            var methods = GetCoverageHandler.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithPropertiesAndEvents));
+            var methods = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithPropertiesAndEvents));
 
             // Auto property accessors
             Assert.That(methods.Exists(m => m.Name == "get_AutoProperty"), Is.True);
@@ -268,7 +268,7 @@ namespace UnityLeanMcpTests
         [Test]
         public void GetAllMethodsAndConstructorsRecursive_LocalFunctions_DiscoversStaticRegularAsyncAndIteratorLocalFunctions()
         {
-            var methods = GetCoverageHandler.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithLocalFunctions));
+            var methods = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithLocalFunctions));
 
             Assert.That(methods.Exists(m => m.Name == nameof(TypeWithLocalFunctions.HostMethod)), Is.True);
 
@@ -284,7 +284,7 @@ namespace UnityLeanMcpTests
         [Test]
         public void GetAllMethodsAndConstructorsRecursive_ExplicitInterfaceImplementation_DiscoversExplicitMembers()
         {
-            var methods = GetCoverageHandler.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithExplicitInterface));
+            var methods = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(TypeWithExplicitInterface));
 
             // Explicit methods are private and qualified with interface name
             Assert.That(methods.Exists(m => m.Name.EndsWith("ITestCoverageInterface.ExplicitMethod")), Is.True);
@@ -298,8 +298,8 @@ namespace UnityLeanMcpTests
         public void GetAllMethodsAndConstructorsRecursive_MoreThanOneClass_StrictSeparationAndNoDuplicates()
         {
             var visitedTypes = new HashSet<Type>();
-            var methodsClassA = GetCoverageHandler.GetAllMethodsAndConstructorsRecursive(typeof(MultiClassA), visitedTypes);
-            var methodsClassB = GetCoverageHandler.GetAllMethodsAndConstructorsRecursive(typeof(MultiClassB), visitedTypes);
+            var methodsClassA = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(MultiClassA), visitedTypes);
+            var methodsClassB = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(MultiClassB), visitedTypes);
 
             Assert.That(methodsClassA.Exists(m => m.Name == nameof(MultiClassA.MethodA)), Is.True);
             Assert.That(methodsClassB.Exists(m => m.Name == nameof(MultiClassB.MethodB)), Is.True);
@@ -314,16 +314,16 @@ namespace UnityLeanMcpTests
         [Test]
         public void DemangleMethodName_ResolvesAllRoslynCompilerPatterns()
         {
-            Assert.That(GetCoverageHandler.DemangleMethodName("<AsyncVoidMethod>d__0"), Is.EqualTo("AsyncVoidMethod"));
-            Assert.That(GetCoverageHandler.DemangleMethodName("<YieldEnumeratorMethod>d__1"), Is.EqualTo("YieldEnumeratorMethod"));
-            Assert.That(GetCoverageHandler.DemangleMethodName("<SimpleLambdaMethod>b__0"), Is.EqualTo("SimpleLambdaMethod"));
-            Assert.That(GetCoverageHandler.DemangleMethodName("<<NestedLambdaMethod>b__0>b__1"), Is.EqualTo("NestedLambdaMethod"));
-            Assert.That(GetCoverageHandler.DemangleMethodName("<HostMethod>g__RegularLocal|0_0"), Is.EqualTo("HostMethod.RegularLocal"));
-            Assert.That(GetCoverageHandler.DemangleMethodName("<<HostMethod>g__AsyncLocal|0_0>d"), Is.EqualTo("HostMethod.AsyncLocal"));
-            Assert.That(GetCoverageHandler.DemangleMethodName(".ctor"), Is.EqualTo(".ctor"));
-            Assert.That(GetCoverageHandler.DemangleMethodName(".cctor"), Is.EqualTo(".cctor"));
-            Assert.That(GetCoverageHandler.DemangleMethodName("get_AutoProperty"), Is.EqualTo("get_AutoProperty"));
-            Assert.That(GetCoverageHandler.DemangleMethodName("Namespace.IFoo.ExplicitMethod"), Is.EqualTo("IFoo.ExplicitMethod"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName("<AsyncVoidMethod>d__0"), Is.EqualTo("AsyncVoidMethod"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName("<YieldEnumeratorMethod>d__1"), Is.EqualTo("YieldEnumeratorMethod"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName("<SimpleLambdaMethod>b__0"), Is.EqualTo("SimpleLambdaMethod"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName("<<NestedLambdaMethod>b__0>b__1"), Is.EqualTo("NestedLambdaMethod"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName("<HostMethod>g__RegularLocal|0_0"), Is.EqualTo("HostMethod.RegularLocal"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName("<<HostMethod>g__AsyncLocal|0_0>d"), Is.EqualTo("HostMethod.AsyncLocal"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName(".ctor"), Is.EqualTo(".ctor"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName(".cctor"), Is.EqualTo(".cctor"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName("get_AutoProperty"), Is.EqualTo("get_AutoProperty"));
+            Assert.That(CoverageSequencePointHarvester.DemangleMethodName("Namespace.IFoo.ExplicitMethod"), Is.EqualTo("IFoo.ExplicitMethod"));
         }
 
         [Test]
@@ -341,7 +341,7 @@ namespace UnityLeanMcpTests
                 new UnityEngine.TestTools.CoveredSequencePoint { method = methodA, line = 20, hitCount = 0 }
             };
 
-            var spans = GetCoverageHandler.ComputeUncoveredSpans(points);
+            var spans = CoverageSequencePointHarvester.ComputeUncoveredSpans(points);
             Assert.That(spans.Count, Is.EqualTo(3));
 
             Assert.That(spans[0].method, Is.EqualTo(methodA.Name));
@@ -377,9 +377,9 @@ namespace UnityLeanMcpTests
                 new UnityEngine.TestTools.CoveredSequencePoint { method = moveNext, filename = filename, line = 22, column = 9, ilOffset = 135, hitCount = 1 },
                 new UnityEngine.TestTools.CoveredSequencePoint { method = moveNext, filename = filename, line = 23, column = 5, ilOffset = 170, hitCount = 1 }
             };
-            var collapsedCovered = GetCoverageHandler.CollapseDuplicateSequencePoints(coveredPoints);
+            var collapsedCovered = CoverageSequencePointHarvester.CollapseDuplicateSequencePoints(coveredPoints);
             Assert.That(collapsedCovered.Count, Is.EqualTo(4));
-            Assert.That(GetCoverageHandler.ComputeUncoveredSpans(coveredPoints).Count, Is.EqualTo(0));
+            Assert.That(CoverageSequencePointHarvester.ComputeUncoveredSpans(coveredPoints).Count, Is.EqualTo(0));
 
             // Unexecuted await keeps line 21 uncovered.
             var unexecutedPoints = new List<UnityEngine.TestTools.CoveredSequencePoint>
@@ -391,7 +391,7 @@ namespace UnityLeanMcpTests
                 new UnityEngine.TestTools.CoveredSequencePoint { method = moveNext, filename = filename, line = 22, column = 9, ilOffset = 135, hitCount = 1 },
                 new UnityEngine.TestTools.CoveredSequencePoint { method = moveNext, filename = filename, line = 23, column = 5, ilOffset = 170, hitCount = 1 }
             };
-            var unexecutedSpans = GetCoverageHandler.ComputeUncoveredSpans(unexecutedPoints);
+            var unexecutedSpans = CoverageSequencePointHarvester.ComputeUncoveredSpans(unexecutedPoints);
             Assert.That(unexecutedSpans.Count, Is.EqualTo(1));
             Assert.That(unexecutedSpans[0].method, Is.EqualTo("AsyncTaskMethod"));
             Assert.That(unexecutedSpans[0].startLine, Is.EqualTo(21));
@@ -408,9 +408,9 @@ namespace UnityLeanMcpTests
                 new UnityEngine.TestTools.CoveredSequencePoint { method = moveNext, filename = filename, line = 22, column = 9, ilOffset = 135, hitCount = 1 },
                 new UnityEngine.TestTools.CoveredSequencePoint { method = moveNext, filename = filename, line = 23, column = 5, ilOffset = 170, hitCount = 1 }
             };
-            var collapsedPartial = GetCoverageHandler.CollapseDuplicateSequencePoints(partialLinePoints);
+            var collapsedPartial = CoverageSequencePointHarvester.CollapseDuplicateSequencePoints(partialLinePoints);
             Assert.That(collapsedPartial.Count, Is.EqualTo(5));
-            var partialSpans = GetCoverageHandler.ComputeUncoveredSpans(partialLinePoints);
+            var partialSpans = CoverageSequencePointHarvester.ComputeUncoveredSpans(partialLinePoints);
             Assert.That(partialSpans.Count, Is.EqualTo(1));
             Assert.That(partialSpans[0].method, Is.EqualTo("AsyncTaskMethod"));
             Assert.That(partialSpans[0].startLine, Is.EqualTo(21));

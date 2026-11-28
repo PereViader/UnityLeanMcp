@@ -9,6 +9,7 @@ namespace UnityLeanMcp
         public CommandExecutionTarget ExecutionTarget => CommandExecutionTarget.EditModeOnly;
         public bool IsMutating => true;
         public bool RequiresCompilationSettled => false;
+        string ICommandHandler.OperationKind => OperationKind;
 
         internal string Kind => OperationKind;
         protected abstract string OperationKind { get; }

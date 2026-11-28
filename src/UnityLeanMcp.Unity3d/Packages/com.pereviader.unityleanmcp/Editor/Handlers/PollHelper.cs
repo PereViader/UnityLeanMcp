@@ -38,7 +38,8 @@ namespace UnityLeanMcp
             string expectedKind,
             string resultFilePath,
             StreamWriter writer,
-            Action<WorkerOperationResultSnapshot, StreamWriter> writeResultResponse)
+            Action<WorkerOperationResultSnapshot, StreamWriter> writeResultResponse,
+            Func<StreamWriter, bool> tryWriteRunningResponse = null)
         {
             bool TryWriteTerminalResult()
             {
@@ -65,6 +66,11 @@ namespace UnityLeanMcp
 
             // 1. Matching terminal results are authoritative
             if (TryWriteTerminalResult())
+            {
+                return;
+            }
+
+            if (tryWriteRunningResponse != null && tryWriteRunningResponse(writer))
             {
                 return;
             }

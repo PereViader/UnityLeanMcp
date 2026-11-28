@@ -86,7 +86,7 @@ namespace UnityLeanMcp
             {
                 if (UnityLeanMcpCompilationTracker.IsCompiling ||
                     UnityLeanMcpCompilationTracker.RefreshPending ||
-                    (UnityLeanMcpCompilationTracker.RefreshRequired && !(UnityLeanMcpServer.IsPlayModeActive && handler is EvalHandler)))
+                    (UnityLeanMcpCompilationTracker.RefreshRequired && !(UnityLeanMcpServer.IsPlayModeActive && handler.AllowsPendingRefreshInPlayMode)))
                 {
                     writer.WriteLine("BUSY compile");
                     return false;

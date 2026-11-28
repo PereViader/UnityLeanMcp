@@ -22,7 +22,7 @@ namespace UnityLeanMcp
             CollectMatchedAssembliesAndSources(projectRoot, normalizedFilters, normalizedPathCache,
                 out var matchedAssemblyNames, out var matchedSourceFiles);
 
-            var pointsByFile = new Dictionary<string, List<CoveredSequencePoint>>(GetCoverageHandler.PathComparer);
+            var pointsByFile = new Dictionary<string, List<CoveredSequencePoint>>(RealPathResolver.PathComparer);
             var visitedTypes = new HashSet<Type>();
             foreach (var asm in FindAssembliesToScan(projectRoot, matchedAssemblyNames))
             {
@@ -45,7 +45,7 @@ namespace UnityLeanMcp
             out HashSet<string> matchedSourceFiles)
         {
             matchedAssemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            matchedSourceFiles = new HashSet<string>(GetCoverageHandler.PathComparer);
+            matchedSourceFiles = new HashSet<string>(RealPathResolver.PathComparer);
             foreach (var asm in CompilationPipeline.GetAssemblies())
             {
                 if (asm.sourceFiles == null || asm.sourceFiles.Length == 0) continue;
@@ -54,8 +54,8 @@ namespace UnityLeanMcp
                 {
                     if (string.IsNullOrEmpty(srcFile)) continue;
                     string normSrc = GetOrNormalizePath(srcFile, projectRoot, normalizedPathCache);
-                    if (!normSrc.StartsWith("PackageCache/", GetCoverageHandler.PathComparison) &&
-                        !normSrc.StartsWith("Library/PackageCache/", GetCoverageHandler.PathComparison))
+                    if (!normSrc.StartsWith("PackageCache/", RealPathResolver.PathComparison) &&
+                        !normSrc.StartsWith("Library/PackageCache/", RealPathResolver.PathComparison))
                     {
                         allPackageCache = false;
                         break;
@@ -67,7 +67,7 @@ namespace UnityLeanMcp
                 {
                     if (string.IsNullOrEmpty(srcFile)) continue;
                     string normSrc = GetOrNormalizePath(srcFile, projectRoot, normalizedPathCache);
-                    if (GetCoverageHandler.MatchesAnyFilter(normSrc, normalizedFilters))
+                    if (RealPathResolver.MatchesAnyFilter(normSrc, normalizedFilters))
                     {
                         matchedAssemblyNames.Add(asm.name);
                         matchedSourceFiles.Add(normSrc);
@@ -95,7 +95,7 @@ namespace UnityLeanMcp
                     if (!loaded.IsDynamic && !string.IsNullOrEmpty(loaded.Location))
                     {
                         string loc = loaded.Location.Replace('\\', '/');
-                        if (loc.Contains("/ScriptAssemblies/") || loc.StartsWith(projectRoot, GetCoverageHandler.PathComparison))
+                        if (loc.Contains("/ScriptAssemblies/") || loc.StartsWith(projectRoot, RealPathResolver.PathComparison))
                             assembliesToScan.Add(loaded);
                     }
                 }
@@ -116,7 +116,7 @@ namespace UnityLeanMcp
             HashSet<string> matchedSourceFiles)
         {
             var reports = new List<CoverageFileReport>();
-            foreach (var kvp in pointsByFile.OrderBy(k => k.Key, GetCoverageHandler.PathComparer))
+            foreach (var kvp in pointsByFile.OrderBy(k => k.Key, RealPathResolver.PathComparer))
             {
                 var points = kvp.Value;
                 // Group points by line. A line is uncovered if any of its sequence points was not hit.
@@ -138,18 +138,28 @@ namespace UnityLeanMcp
             // Add any compiled source files matching the filters that had 0 sequence points (e.g. interfaces/enums).
             foreach (var srcFile in matchedSourceFiles)
             {
-                if (!reports.Any(r => r.path.Equals(srcFile, GetCoverageHandler.PathComparison)))
-                    reports.Add(GetCoverageHandler.CreateEmptyFileReport(srcFile));
+                if (!reports.Any(r => r.path.Equals(srcFile, RealPathResolver.PathComparison)))
+                    reports.Add(CoverageSequencePointHarvester.CreateEmptyFileReport(srcFile));
             }
-            return reports.OrderBy(r => r.path, GetCoverageHandler.PathComparer).ToList();
+            return reports.OrderBy(r => r.path, RealPathResolver.PathComparer).ToList();
         }
+
+        internal static CoverageFileReport CreateEmptyFileReport(string path) =>
+            new CoverageFileReport
+            {
+                path = path,
+                totalPoints = 0,
+                coveredPoints = 0,
+                uncoveredLines = new int[0],
+                uncoveredSpans = new List<UncoveredMethodSpan>()
+            };
 
         private static string GetOrNormalizePath(string rawPath, string projectRoot, Dictionary<string, string> cache)
         {
-            if (cache == null) return GetCoverageHandler.NormalizePathRelativeToProject(rawPath, projectRoot);
+            if (cache == null) return RealPathResolver.NormalizePathRelativeToProject(rawPath, projectRoot);
             if (!cache.TryGetValue(rawPath, out string normFile))
             {
-                normFile = GetCoverageHandler.NormalizePathRelativeToProject(rawPath, projectRoot);
+                normFile = RealPathResolver.NormalizePathRelativeToProject(rawPath, projectRoot);
                 cache[rawPath] = normFile;
             }
             return normFile;
@@ -231,7 +241,7 @@ namespace UnityLeanMcp
                 if (sp.line == 0xfeefee || sp.line == 0 || sp.line > int.MaxValue || string.IsNullOrEmpty(sp.filename))
                     continue;
                 string normFile = GetOrNormalizePath(sp.filename, projectRoot, normalizedPathCache);
-                if (!GetCoverageHandler.MatchesAnyFilter(normFile, filters))
+                if (!RealPathResolver.MatchesAnyFilter(normFile, filters))
                     continue;
                 var point = sp;
                 point.filename = normFile;
@@ -270,7 +280,7 @@ namespace UnityLeanMcp
 
             public bool Equals(SequencePointLocationKey other) =>
                 ReferenceEquals(Method, other.Method) && Line == other.Line && Column == other.Column &&
-                string.Equals(FilePath, other.FilePath, GetCoverageHandler.PathComparison);
+                string.Equals(FilePath, other.FilePath, RealPathResolver.PathComparison);
 
             public override bool Equals(object obj) => obj is SequencePointLocationKey other && Equals(other);
 
@@ -280,7 +290,7 @@ namespace UnityLeanMcp
                 {
                     int hash = 17;
                     hash = hash * 31 + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Method);
-                    hash = hash * 31 + GetCoverageHandler.PathComparer.GetHashCode(FilePath);
+                    hash = hash * 31 + RealPathResolver.PathComparer.GetHashCode(FilePath);
                     hash = hash * 31 + (int)Line;
                     return hash * 31 + (int)Column;
                 }

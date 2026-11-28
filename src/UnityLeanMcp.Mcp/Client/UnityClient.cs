@@ -55,40 +55,6 @@ public class UnityClient : IUnityClient
     /// </summary>
     public int PollIntervalMs { get; init; } = 500;
 
-    internal static (bool isBusy, bool isCompilation, string? kind, string? opId) ParseBusyResponse(string? response)
-    {
-        if (string.IsNullOrWhiteSpace(response))
-        {
-            return (false, false, null, null);
-        }
-
-        string trimmed = response.Trim();
-        if (trimmed.Equals("COMPILING", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Equals("UPDATING", StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, true, "compile", null);
-        }
-
-        if (trimmed.StartsWith("BUSY", StringComparison.OrdinalIgnoreCase))
-        {
-            var parts = trimmed.Split(new[] { ' ', ':', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length <= 1)
-            {
-                return (true, false, "unknown", null);
-            }
-
-            string second = parts[1].ToLowerInvariant();
-            if (second == "compile" || second == "refresh" || second == "recompile" || second == "reloading" || second == "updating")
-            {
-                return (true, true, second, parts.Length > 2 ? parts[2] : null);
-            }
-
-            return (true, false, parts[1], parts.Length > 2 ? parts[2] : null);
-        }
-
-        return (false, false, null, null);
-    }
-
     private async Task WaitForActiveOperationAsync(
         string? kind,
         string? opId,
@@ -118,7 +84,7 @@ public class UnityClient : IUnityClient
                     continue;
                 }
 
-                var busy = ParseBusyResponse(check);
+                var busy = ProtocolCodec.ParseBusyResponse(check);
                 if (!busy.isBusy)
                 {
                     // External Test Runner and PlayMode transitions have no owned
@@ -188,58 +154,21 @@ public class UnityClient : IUnityClient
         });
 
         string operationKind = isRecompile ? "recompile" : "refresh";
-        bool cancellationMayBeNeeded = false;
-        try
-        {
-            while (true)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                var persistedResult = TryReadJsonFile<UnityRefreshResult>(
-                    _pathResolver.GetResultFilePath(isRecompile ? UnityOperationKind.Recompile : UnityOperationKind.Refresh, opId),
-                    result => result.OperationId == opId);
-                if (persistedResult != null)
-                {
-                    cancellationMayBeNeeded = false;
-                    return await WaitForCompilationToSettleAsync(opId, isRecompile, progress, cancellationToken);
-                }
-
-                cancellationMayBeNeeded = true;
-                string? initialResponse = await SendCommandAsync(triggerCommand, 10, cancellationToken);
-                if (initialResponse == null)
-                {
-                    if (!_processManager.IsUnityRunning(out _))
-                        return new UnityRefreshResult { OperationId = opId, Success = false, Interrupted = true, Message = "Unity exited before the refresh completed." };
-                    // A reload can discard an unaccepted main-thread dispatch. Resend the
-                    // same ID; gate ownership and terminal results make this idempotent.
-                    await Task.Delay(PollIntervalMs, cancellationToken);
-                    continue;
-                }
-                var initialTerminalResult = ProtocolCodec.TryCreateImmediateTerminalResult<UnityRefreshResult>(initialResponse, opId);
-                if (initialTerminalResult != null)
-                {
-                    return initialTerminalResult;
-                }
-
-                var initBusy = ParseBusyResponse(initialResponse);
-                if (!initBusy.isBusy || string.Equals(initBusy.opId, opId, StringComparison.Ordinal))
-                {
-                    cancellationMayBeNeeded = false;
-                    return await WaitForCompilationToSettleAsync(opId, isRecompile, progress, cancellationToken);
-                }
-
-                cancellationMayBeNeeded = false;
-                await WaitForActiveOperationAsync(initBusy.kind, initBusy.opId, progress, cancellationToken);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            if (cancellationMayBeNeeded)
-            {
-                await CancelOperationAsync(opId, operationKind, CancellationToken.None);
-            }
-            throw;
-        }
+        UnityOperationKind opKindEnum = isRecompile ? UnityOperationKind.Recompile : UnityOperationKind.Refresh;
+        return await DispatchMutatingCommandAsync<UnityRefreshResult>(
+            operationKind: operationKind,
+            commandFactory: _ => triggerCommand,
+            resultFilePathFactory: id => _pathResolver.GetResultFilePath(opKindEnum, id),
+            resultMatcher: (r, id) => r.OperationId == id,
+            pollExecutor: (id, _, ct) => WaitForCompilationToSettleAsync(id, isRecompile, progress, ct),
+            progress: progress,
+            initialProgressMessage: null,
+            onImmediateResult: null,
+            cancellationToken: cancellationToken,
+            existingOperationId: opId,
+            handleCompilationBusyWithRefresh: false,
+            consumePrecheckResultDirectly: false,
+            exitedMessage: "Unity exited before the refresh completed.");
     }
 
     private Task<UnityRefreshResult> RefreshBeforeUsingCompiledAssembliesAsync(
@@ -283,15 +212,15 @@ public class UnityClient : IUnityClient
             return result;
         }
 
-        OperationPollingSpec<UnityRefreshResult> spec = null!;
-        spec = new OperationPollingSpec<UnityRefreshResult>
+        string resultFilePath = _pathResolver.GetResultFilePath(isRecompile ? UnityOperationKind.Recompile : UnityOperationKind.Refresh, opId);
+        var spec = new OperationPollingSpec<UnityRefreshResult>
         {
             OperationId = opId,
             Kind = null,
             ShouldCancelOnAborted = false,
             RequireDurableResult = true,
             OperationDisplayName = "refresh operation",
-            ResultFilePath = _pathResolver.GetResultFilePath(isRecompile ? UnityOperationKind.Recompile : UnityOperationKind.Refresh, opId),
+            ResultFilePath = resultFilePath,
             IsMatch = r => r.OperationId == opId,
             PollCommand = $"POLL_REFRESH {opId}",
             PollTimeoutSeconds = 2,
@@ -300,12 +229,12 @@ public class UnityClient : IUnityClient
             CustomResponseHandler = (pollResp, ct) => Task.FromResult(
                 string.Equals(pollResp, "READY", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(pollResp, "COMPILATION_ERROR", StringComparison.OrdinalIgnoreCase)
-                    ? TryReadJsonFile<UnityRefreshResult>(spec.ResultFilePath, r => r.OperationId == opId)
+                    ? TryReadJsonFile<UnityRefreshResult>(resultFilePath, r => r.OperationId == opId)
                     : null),
             OnAfterPoll = (pollResp, ct) =>
             {
                 bool isCompiling = pollResp == "COMPILING" || pollResp == "UPDATING" ||
-                    (pollResp != null && ParseBusyResponse(pollResp).isCompilation);
+                    (pollResp != null && ProtocolCodec.ParseBusyResponse(pollResp).isCompilation);
 
                 if (isCompiling)
                 {
@@ -387,41 +316,11 @@ public class UnityClient : IUnityClient
 
         UnityEvalResult result = await DispatchMutatingCommandAsync<UnityEvalResult>(
             operationKind: "eval",
-            operationDisplayName: "evaluation",
             commandFactory: opId => $"EVAL {opId} {escapedCode}",
             resultFilePathFactory: opId => _pathResolver.GetResultFilePath(UnityOperationKind.Eval, opId),
             resultMatcher: (r, opId) => r.OperationId == opId,
             pollExecutor: (opId, resultFile, ct) =>
-            {
-                var evalSw = Stopwatch.StartNew();
-                var spec = new OperationPollingSpec<UnityEvalResult>
-                {
-                    OperationId = opId,
-                    Kind = "eval",
-                    OperationDisplayName = "Eval",
-                    ResultFilePath = resultFile,
-                    IsMatch = r => r.OperationId == opId,
-                    PollCommand = $"POLL_EVAL {opId}",
-                    PollTimeoutSeconds = 5,
-                    PollIntervalMs = PollIntervalMs,
-                    RequireDurableResult = true,
-                    OnPollTick = _ =>
-                    {
-                        if (progress != null && evalSw.ElapsedMilliseconds >= 1000)
-                        {
-                            progress.Report(new ProgressNotificationValue
-                            {
-                                Progress = 50,
-                                Total = 100,
-                                Message = $"Executing evaluation ({(evalSw.ElapsedMilliseconds / 1000.0):F0}s elapsed)..."
-                            });
-                        }
-                        return Task.CompletedTask;
-                    }
-                };
-
-                return _operationPoller.PollOperationUntilTerminalAsync(spec, ct);
-            },
+                PollOperationUntilTerminalAsync(CreateEvalPollingSpec(opId, resultFile, progress), ct),
             progress: progress,
             initialProgressMessage: "Executing evaluation...",
             onImmediateResult: null,
@@ -519,104 +418,135 @@ public class UnityClient : IUnityClient
 
         return await DispatchMutatingCommandAsync<UnityTestRunResult>(
             operationKind: "test",
-            operationDisplayName: "test run",
             commandFactory: opId => $"RUN_TESTS {opId} {escapedJson}",
             resultFilePathFactory: opId => _pathResolver.GetResultFilePath(UnityOperationKind.Test, opId),
             resultMatcher: (r, opId) => r.RunId == opId,
             pollExecutor: (opId, resultFile, ct) =>
-            {
-                int lastCompleted = -1;
-                string? lastTestName = null;
-                string? lastStatus = null;
-
-                void ReportState(UnityTestRunState? runningState)
-                {
-                    if (runningState != null && progress != null)
-                    {
-                        if (runningState.CompletedTests != lastCompleted ||
-                            runningState.CurrentTestName != lastTestName ||
-                            runningState.Status != lastStatus)
-                        {
-                            lastCompleted = runningState.CompletedTests;
-                            lastTestName = runningState.CurrentTestName;
-                            lastStatus = runningState.Status;
-
-                            string msg;
-                            if (runningState.TotalTests > 0)
-                            {
-                                if (!string.IsNullOrEmpty(runningState.CurrentTestName))
-                                {
-                                    msg = $"[{runningState.CompletedTests}/{runningState.TotalTests}] Running {runningState.CurrentTestName} (Passed: {runningState.PassCount}, Failed: {runningState.FailCount})";
-                                }
-                                else
-                                {
-                                    msg = $"[{runningState.CompletedTests}/{runningState.TotalTests}] Running tests... (Passed: {runningState.PassCount}, Failed: {runningState.FailCount})";
-                                }
-                            }
-                            else
-                            {
-                                msg = !string.IsNullOrEmpty(runningState.CurrentTestName)
-                                    ? $"Running {runningState.CurrentTestName}..."
-                                    : "Running tests...";
-                            }
-
-                            progress.Report(new ProgressNotificationValue
-                            {
-                                Progress = runningState.CompletedTests,
-                                Total = runningState.TotalTests > 0 ? runningState.TotalTests : null,
-                                Message = msg
-                            });
-                        }
-                    }
-                }
-
-                var spec = new OperationPollingSpec<UnityTestRunResult>
-                {
-                    OperationId = opId,
-                    Kind = "test",
-                    OperationDisplayName = "test run",
-                    ResultFilePath = resultFile,
-                    IsMatch = r => r.RunId == opId,
-                    PollCommand = $"POLL_TESTS {opId}",
-                    PollTimeoutSeconds = 5,
-                    PollIntervalMs = PollIntervalMs,
-                    RequireDurableResult = true,
-                    OnResultFound = res =>
-                    {
-                        ReportFinalProgress(progress, res);
-                        return res;
-                    },
-                    OnAfterPoll = (response, _) =>
-                    {
-                        if (!string.IsNullOrEmpty(response) && response.StartsWith("RUNNING ", StringComparison.OrdinalIgnoreCase))
-                        {
-                            string rawJson = response.Substring(8).Trim();
-                            if (!string.IsNullOrEmpty(rawJson))
-                            {
-                                try
-                                {
-                                    string unescaped = ProtocolCodec.UnescapeLine(rawJson);
-                                    var state = JsonSerializer.Deserialize<UnityTestRunState>(unescaped, s_RunArgsJsonOptions);
-                                    if (state != null && state.RunId == opId)
-                                    {
-                                        ReportState(state);
-                                    }
-                                }
-                                catch
-                                {
-                                }
-                            }
-                        }
-                        return Task.CompletedTask;
-                    }
-                };
-
-                return PollOperationUntilTerminalAsync(spec, ct);
-            },
+                PollOperationUntilTerminalAsync(CreateTestRunPollingSpec(opId, resultFile, progress), ct),
             progress: progress,
             initialProgressMessage: $"Initializing {testMode} test run...",
             onImmediateResult: res => ReportFinalProgress(progress, res),
             cancellationToken: cancellationToken);
+    }
+
+    private OperationPollingSpec<UnityEvalResult> CreateEvalPollingSpec(
+        string opId,
+        string resultFile,
+        IProgress<ProgressNotificationValue>? progress)
+    {
+        var evalSw = Stopwatch.StartNew();
+        return new OperationPollingSpec<UnityEvalResult>
+        {
+            OperationId = opId,
+            Kind = "eval",
+            OperationDisplayName = "Eval",
+            ResultFilePath = resultFile,
+            IsMatch = r => r.OperationId == opId,
+            PollCommand = $"POLL_EVAL {opId}",
+            PollTimeoutSeconds = 5,
+            PollIntervalMs = PollIntervalMs,
+            RequireDurableResult = true,
+            OnPollTick = _ =>
+            {
+                if (progress != null && evalSw.ElapsedMilliseconds >= 1000)
+                {
+                    progress.Report(new ProgressNotificationValue
+                    {
+                        Progress = 50,
+                        Total = 100,
+                        Message = $"Executing evaluation ({(evalSw.ElapsedMilliseconds / 1000.0):F0}s elapsed)..."
+                    });
+                }
+                return Task.CompletedTask;
+            }
+        };
+    }
+
+    private OperationPollingSpec<UnityTestRunResult> CreateTestRunPollingSpec(
+        string opId,
+        string resultFile,
+        IProgress<ProgressNotificationValue>? progress)
+    {
+        int lastCompleted = -1;
+        string? lastTestName = null;
+        string? lastStatus = null;
+
+        void ReportState(UnityTestRunState? runningState)
+        {
+            if (runningState == null || progress == null) return;
+            if (runningState.CompletedTests == lastCompleted &&
+                runningState.CurrentTestName == lastTestName &&
+                runningState.Status == lastStatus)
+            {
+                return;
+            }
+
+            lastCompleted = runningState.CompletedTests;
+            lastTestName = runningState.CurrentTestName;
+            lastStatus = runningState.Status;
+
+            string msg;
+            if (runningState.TotalTests > 0)
+            {
+                msg = !string.IsNullOrEmpty(runningState.CurrentTestName)
+                    ? $"[{runningState.CompletedTests}/{runningState.TotalTests}] Running {runningState.CurrentTestName} (Passed: {runningState.PassCount}, Failed: {runningState.FailCount})"
+                    : $"[{runningState.CompletedTests}/{runningState.TotalTests}] Running tests... (Passed: {runningState.PassCount}, Failed: {runningState.FailCount})";
+            }
+            else
+            {
+                msg = !string.IsNullOrEmpty(runningState.CurrentTestName)
+                    ? $"Running {runningState.CurrentTestName}..."
+                    : "Running tests...";
+            }
+
+            progress.Report(new ProgressNotificationValue
+            {
+                Progress = runningState.CompletedTests,
+                Total = runningState.TotalTests > 0 ? runningState.TotalTests : null,
+                Message = msg
+            });
+        }
+
+        return new OperationPollingSpec<UnityTestRunResult>
+        {
+            OperationId = opId,
+            Kind = "test",
+            OperationDisplayName = "test run",
+            ResultFilePath = resultFile,
+            IsMatch = r => r.RunId == opId,
+            PollCommand = $"POLL_TESTS {opId}",
+            PollTimeoutSeconds = 5,
+            PollIntervalMs = PollIntervalMs,
+            RequireDurableResult = true,
+            OnResultFound = res =>
+            {
+                ReportFinalProgress(progress, res);
+                return res;
+            },
+            OnAfterPoll = (response, _) =>
+            {
+                if (!string.IsNullOrEmpty(response) && response.StartsWith("RUNNING ", StringComparison.OrdinalIgnoreCase))
+                {
+                    string rawJson = response.Substring(8).Trim();
+                    if (!string.IsNullOrEmpty(rawJson))
+                    {
+                        try
+                        {
+                            string unescaped = ProtocolCodec.UnescapeLine(rawJson);
+                            var state = JsonSerializer.Deserialize<UnityTestRunState>(unescaped, s_RunArgsJsonOptions);
+                            if (state != null && state.RunId == opId)
+                            {
+                                ReportState(state);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+                return Task.CompletedTask;
+            }
+        };
     }
 
     private Task<TResult> PollOperationUntilTerminalAsync<TResult>(
@@ -626,7 +556,6 @@ public class UnityClient : IUnityClient
 
     private async Task<TResult> DispatchMutatingCommandAsync<TResult>(
         string operationKind,
-        string operationDisplayName,
         Func<string, string> commandFactory,
         Func<string, string> resultFilePathFactory,
         Func<TResult, string, bool> resultMatcher,
@@ -635,18 +564,15 @@ public class UnityClient : IUnityClient
         string? initialProgressMessage,
         Action<TResult>? onImmediateResult,
         CancellationToken cancellationToken,
-        Action? onRefreshBarrierRan = null) where TResult : class, IOperationResult, new()
+        Action? onRefreshBarrierRan = null,
+        string? existingOperationId = null,
+        bool handleCompilationBusyWithRefresh = true,
+        bool consumePrecheckResultDirectly = true,
+        string exitedMessage = "Unity exited before the operation completed.") where TResult : class, IOperationResult, new()
     {
-        IProgress<ProgressNotificationValue>? refreshProgress = progress == null
-            ? null
-            : new ProgressRelay(p => progress.Report(new ProgressNotificationValue
-            {
-                Progress = p.Progress,
-                Total = p.Total,
-                Message = p.Message
-            }));
+        IProgress<ProgressNotificationValue>? refreshProgress = progress;
 
-        string opId = Guid.NewGuid().ToString("N");
+        string opId = existingOperationId ?? Guid.NewGuid().ToString("N");
         string resultFile = resultFilePathFactory(opId);
         string command = commandFactory(opId);
         bool cancellationMayBeNeeded = false;
@@ -659,6 +585,12 @@ public class UnityClient : IUnityClient
                 var precheckResult = TryReadJsonFile<TResult>(resultFile, r => resultMatcher(r, opId));
                 if (precheckResult != null)
                 {
+                    if (!consumePrecheckResultDirectly)
+                    {
+                        cancellationMayBeNeeded = false;
+                        return await pollExecutor(opId, resultFile, cancellationToken);
+                    }
+
                     try { File.Delete(resultFile); } catch { }
                     onImmediateResult?.Invoke(precheckResult);
                     return precheckResult;
@@ -673,28 +605,38 @@ public class UnityClient : IUnityClient
                     });
                 }
 
-                _logger.LogInformation("Sending {Kind} operation {OpId}...", command.Split(' ')[0], opId);
-                string? initialResponse;
+                int spaceIndex = command.IndexOf(' ');
+                string verb = spaceIndex >= 0 ? command[..spaceIndex] : command;
+                _logger.LogInformation("Sending {Kind} operation {OpId}...", verb, opId);
                 cancellationMayBeNeeded = true;
-                initialResponse = await SendCommandAsync(command, 10, cancellationToken);
+                string? initialResponse = await SendCommandAsync(command, 10, cancellationToken);
 
-                var immediateResult = TryReadJsonFile<TResult>(resultFile, r => resultMatcher(r, opId));
-                if (immediateResult != null)
+                if (consumePrecheckResultDirectly)
                 {
-                    try { File.Delete(resultFile); } catch { }
-                    onImmediateResult?.Invoke(immediateResult);
-                    return immediateResult;
+                    var immediateResult = TryReadJsonFile<TResult>(resultFile, r => resultMatcher(r, opId));
+                    if (immediateResult != null)
+                    {
+                        try { File.Delete(resultFile); } catch { }
+                        onImmediateResult?.Invoke(immediateResult);
+                        return immediateResult;
+                    }
                 }
 
                 if (initialResponse == null)
                 {
                     if (!_processManager.IsUnityRunning(out _))
-                        return new TResult { OperationId = opId, Success = false, Interrupted = true, Message = "Unity exited before the operation completed." };
+                        return new TResult { OperationId = opId, Success = false, Interrupted = true, Message = exitedMessage };
                     await Task.Delay(PollIntervalMs, cancellationToken);
                     continue;
                 }
 
-                var busyInfo = ParseBusyResponse(initialResponse);
+                var terminal = ProtocolCodec.TryCreateImmediateTerminalResult<TResult>(initialResponse, opId);
+                if (terminal != null)
+                {
+                    return terminal;
+                }
+
+                var busyInfo = ProtocolCodec.ParseBusyResponse(initialResponse);
                 if (busyInfo.isBusy)
                 {
                     if (string.Equals(busyInfo.opId, opId, StringComparison.Ordinal))
@@ -705,7 +647,7 @@ public class UnityClient : IUnityClient
                     }
 
                     cancellationMayBeNeeded = false;
-                    if (busyInfo.isCompilation)
+                    if (handleCompilationBusyWithRefresh && busyInfo.isCompilation)
                     {
                         progress?.Report(new ProgressNotificationValue
                         {
@@ -733,18 +675,9 @@ public class UnityClient : IUnityClient
 
                         continue;
                     }
-                    else
-                    {
-                        await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, progress, cancellationToken);
 
-                        continue;
-                    }
-                }
-
-                var terminal = ProtocolCodec.TryCreateImmediateTerminalResult<TResult>(initialResponse, opId);
-                if (terminal != null)
-                {
-                    return terminal;
+                    await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, progress, cancellationToken);
+                    continue;
                 }
 
                 // The poller owns cancellation once dispatch hands off.
@@ -837,7 +770,7 @@ public class UnityClient : IUnityClient
                 };
             }
 
-            var busyInfo = ParseBusyResponse(response);
+            var busyInfo = ProtocolCodec.ParseBusyResponse(response);
             if (busyInfo.isBusy)
             {
                 await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, progress, cancellationToken);

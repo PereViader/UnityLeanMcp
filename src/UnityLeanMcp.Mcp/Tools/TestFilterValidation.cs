@@ -26,7 +26,7 @@ internal static class TestFilterValidation
             {
                 if (string.IsNullOrWhiteSpace(values[i]))
                 {
-                    error = CreateError(parameterName, 1, includeIndex ? i : null);
+                    error = CreateError(parameterName, includeIndex ? i : null);
                     return false;
                 }
 
@@ -49,10 +49,9 @@ internal static class TestFilterValidation
         return true;
     }
 
-    internal static string CreateError(string parameterName, int blankItemCount, int? index = null)
+    internal static string CreateError(string parameterName, int? index = null)
     {
         string location = index.HasValue ? $"[{index.Value}]" : "";
-        string count = blankItemCount == 1 ? "one" : blankItemCount.ToString();
-        return $"Invalid test filter '{parameterName}{location}': contains {count} empty or whitespace-only value(s).";
+        return $"Invalid test filter '{parameterName}{location}': contains one empty or whitespace-only value(s).";
     }
 }

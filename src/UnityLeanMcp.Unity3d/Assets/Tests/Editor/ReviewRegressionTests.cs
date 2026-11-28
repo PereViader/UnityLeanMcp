@@ -181,7 +181,7 @@ namespace UnityLeanMcpTests
             {
                 string path = Path.Combine(root, "mcp.json");
                 File.WriteAllText(path, existing);
-                UnityLeanMcpInstaller.UpdateOrWriteMcpConfig(path, root, "mcpServers", root);
+                McpConfigurationWriter.UpdateOrWriteMcpConfig(path, root, "mcpServers", root);
                 string actual = File.ReadAllText(path);
                 var parsed = JsonUtility.FromJson<InstallerDocument>(actual);
                 Assert.That(parsed.keep, Is.EqualTo("untouched"));
@@ -294,7 +294,7 @@ namespace UnityLeanMcpTests
             private readonly object previousSnapshot;
             private readonly string previousOwner = SessionState.GetString("UnityLeanMcp_ActiveOp", "");
             private readonly string previousPending = SessionState.GetString("UnityLeanMcp_PendingResult", "");
-            private readonly FieldInfo cachedRun = typeof(RunTestsHandler).GetField("s_CachedRunState", Flags);
+            private readonly FieldInfo cachedRun = typeof(RunTestsHandler).GetField("s_CachedRunSnapshot", Flags);
             private readonly object previousRun;
             private readonly Dictionary<FieldInfo, object> managed = new Dictionary<FieldInfo, object>();
             private readonly FieldInfo updateField = typeof(EditorApplication).GetField("update", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
@@ -309,13 +309,15 @@ namespace UnityLeanMcpTests
                 previousRun = cachedRun.GetValue(null);
                 previousUpdate = updateField.GetValue(null);
                 UnityLeanMcpServer.TryGetHandler("POLL_TESTS", out previousPollTestsHandler);
-                if (previousRun is UnityTestRunState outerRun && !string.IsNullOrEmpty(outerRun.runId))
+                if (previousRun != null &&
+                    cachedRun.FieldType.GetField("State")?.GetValue(previousRun) is UnityTestRunState outerRun &&
+                    !string.IsNullOrEmpty(outerRun.runId))
                 {
                     UnityLeanMcpServer.RegisterHandler("POLL_TESTS", new OuterRunPollTestsShield(outerRun, previousPollTestsHandler));
                 }
                 foreach (string name in new[] { "s_PendingResult", "s_LastRetryTicks" })
                 {
-                    var field = typeof(UnityCommandGate).GetField(name, Flags);
+                    var field = typeof(PendingResultPublisher).GetField(name, Flags);
                     managed.Add(field, field.GetValue(null));
                     field.SetValue(null, name == "s_LastRetryTicks" ? (object)0L : null);
                 }

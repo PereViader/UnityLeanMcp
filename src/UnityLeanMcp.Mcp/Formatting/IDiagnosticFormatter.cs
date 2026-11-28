@@ -20,7 +20,7 @@ public interface IDiagnosticFormatter
         string? successTrailer = null,
         string? failureTrailer = null,
         bool isSuccess = false,
-        int maxWarnings = DiagnosticFormatter.DefaultMaxWarnings,
+        int maxWarnings = 10,
         bool isEval = false);
 
     string FormatCompilerDiagnostics(
@@ -30,16 +30,8 @@ public interface IDiagnosticFormatter
         string? successTrailer = null,
         string? failureTrailer = null,
         bool isSuccess = false,
-        int maxWarnings = DiagnosticFormatter.DefaultMaxWarnings,
-        bool isEval = false) =>
-        FormatCompilerDiagnostics(
-            rawDiagnosticText,
-            projectRoot,
-            successTrailer,
-            failureTrailer,
-            isSuccess,
-            maxWarnings,
-            isEval);
+        int maxWarnings = 10,
+        bool isEval = false);
 
     string FormatDiagnostic(StructuredCompilerDiagnostic diagnostic, string? projectRoot, bool isEval = false);
 }

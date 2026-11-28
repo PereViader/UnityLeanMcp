@@ -960,7 +960,7 @@ public class CoverageFormattingTests
     [InlineData("UnityLeanMcp.ITestCoverageInterface.ExplicitMethod", "ITestCoverageInterface.ExplicitMethod")]
     public void GetCoverageHandler_DemangleMethodName_HandlesAllRoslynPatterns(string rawName, string expected)
     {
-        string demangled = GetCoverageHandler.DemangleMethodName(rawName);
+        string demangled = CoverageSequencePointHarvester.DemangleMethodName(rawName);
         Assert.Equal(expected, demangled);
     }
 
@@ -981,7 +981,7 @@ public class CoverageFormattingTests
             new() { method = methodA, line = 20, hitCount = 0 }
         };
 
-        var spans = GetCoverageHandler.ComputeUncoveredSpans(points);
+        var spans = CoverageSequencePointHarvester.ComputeUncoveredSpans(points);
         Assert.Equal(3, spans.Count);
 
         Assert.Equal(methodA.Name, spans[0].method);
@@ -1028,13 +1028,13 @@ public class CoverageFormattingTests
                 ];
             };
 
-            var pointsByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(GetCoverageHandler.PathComparer);
-            GetCoverageHandler.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], pointsByFile);
+            var pointsByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(RealPathResolver.PathComparer);
+            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], pointsByFile);
 
             Assert.True(pointsByFile.TryGetValue(sourcePath, out var coveredPoints));
             Assert.Equal(4, coveredPoints!.Count);
             Assert.All(coveredPoints, p => Assert.True(p.hitCount > 0));
-            Assert.Empty(GetCoverageHandler.ComputeUncoveredSpans(coveredPoints));
+            Assert.Empty(CoverageSequencePointHarvester.ComputeUncoveredSpans(coveredPoints));
 
             // When none of the points on the await line ran, it must still be reported uncovered once.
             UnityEngine.TestTools.Coverage.GetSequencePointsForFunc = m =>
@@ -1053,12 +1053,12 @@ public class CoverageFormattingTests
                 ];
             };
 
-            var unhitByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(GetCoverageHandler.PathComparer);
-            GetCoverageHandler.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], unhitByFile);
+            var unhitByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(RealPathResolver.PathComparer);
+            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], unhitByFile);
             Assert.True(unhitByFile.TryGetValue(sourcePath, out var unhitPoints));
             Assert.Equal(4, unhitPoints!.Count);
             Assert.Equal(3, unhitPoints.Count(p => p.hitCount > 0));
-            var unhitSpans = GetCoverageHandler.ComputeUncoveredSpans(unhitPoints);
+            var unhitSpans = CoverageSequencePointHarvester.ComputeUncoveredSpans(unhitPoints);
             Assert.Single(unhitSpans);
             Assert.Equal("RunAsync", unhitSpans[0].method);
             Assert.Equal(21, unhitSpans[0].startLine);
@@ -1082,11 +1082,11 @@ public class CoverageFormattingTests
                 ];
             };
 
-            var partialByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(GetCoverageHandler.PathComparer);
-            GetCoverageHandler.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], partialByFile);
+            var partialByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(RealPathResolver.PathComparer);
+            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], partialByFile);
             Assert.True(partialByFile.TryGetValue(sourcePath, out var partialPoints));
             Assert.Equal(5, partialPoints!.Count);
-            var partialSpans = GetCoverageHandler.ComputeUncoveredSpans(partialPoints);
+            var partialSpans = CoverageSequencePointHarvester.ComputeUncoveredSpans(partialPoints);
             Assert.Single(partialSpans);
             Assert.Equal("RunAsync", partialSpans[0].method);
             Assert.Equal(21, partialSpans[0].startLine);
@@ -1135,7 +1135,7 @@ public class CoverageFormattingTests
             UnityEngine.TestTools.Coverage.enabled = origCoverage;
             UnityLeanMcpCompilationTracker.IsCompiling = wasCompiling;
             UnityLeanMcpPaths.ProjectRoot = originalProjectRoot;
-            GetCoverageHandler.ClearCapturedCoverage();
+            CoverageLifecycleManager.ClearCapturedCoverage();
             try { Directory.Delete(projectRoot, true); } catch { }
         }
     }
@@ -1172,7 +1172,7 @@ public class CoverageFormattingTests
             UnityLeanMcpCompilationTracker.IsCompiling = wasCompiling;
             UnityLeanMcpPaths.ProjectRoot = originalProjectRoot;
             UnityEngine.TestTools.Coverage.GetSequencePointsForFunc = null;
-            GetCoverageHandler.ClearCapturedCoverage();
+            CoverageLifecycleManager.ClearCapturedCoverage();
             try { Directory.Delete(projectRoot, true); } catch { }
         }
     }
@@ -1259,7 +1259,7 @@ public class CoverageFormattingTests
             UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc = null;
             UnityEditor.Compilation.CompilationPipeline.GetPrecompiledAssemblyPathsFunc = null;
             UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackagesFunc = null;
-            GetCoverageHandler.ClearCapturedCoverage();
+            CoverageLifecycleManager.ClearCapturedCoverage();
             try { Directory.Delete(projectRoot, true); } catch { }
             if (packageRoot != null) try { Directory.Delete(packageRoot, true); } catch { }
         }
@@ -1293,7 +1293,7 @@ public class CoverageFormattingTests
             UnityEngine.TestTools.Coverage.enabled = origCoverage;
             UnityLeanMcpCompilationTracker.IsCompiling = wasCompiling;
             UnityLeanMcpPaths.ProjectRoot = originalProjectRoot;
-            GetCoverageHandler.ClearCapturedCoverage();
+            CoverageLifecycleManager.ClearCapturedCoverage();
             try { Directory.Delete(projectRoot, true); } catch { }
         }
     }
@@ -1311,14 +1311,14 @@ public class CoverageFormattingTests
         UnityLeanMcpCompilationTracker.CompilationInProgress = false;
         UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
         UnityEngine.TestTools.Coverage.enabled = true;
-        GetCoverageHandler.ClearCapturedCoverage();
-        GetCoverageHandler.BeginCoverageAttempt(runId);
-        GetCoverageHandler.ObserveCompilationStarted();
-        GetCoverageHandler.ObserveCompilationFinished();
+        CoverageLifecycleManager.ClearCapturedCoverage();
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         for (int i = 0; i < 5; i++)
-            Assert.Equal(i == 4, GetCoverageHandler.AdvanceCoverageLifecycle(runId, restoration: false));
-        Assert.True(GetCoverageHandler.CoverageBaselineDiskInputsMatch(runId));
-        Assert.True(GetCoverageHandler.EstablishCoverageBaseline(runId));
+            Assert.Equal(i == 4, CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+        Assert.True(CoverageLifecycleManager.CoverageBaselineDiskInputsMatch(runId));
+        Assert.True(CoverageLifecycleManager.EstablishCoverageBaseline(runId));
         RunTestsHandler.MarkCoverageRunStarted(runId);
         RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
         UnityLeanMcp.CoverageCompletionOutcome outcome = default;
@@ -1328,7 +1328,7 @@ public class CoverageFormattingTests
             outcome = UnityLeanMcp.CoverageLifecycleManager.CompleteCoverageAttempt(runId);
             lifecycleState = string.Join(";", new[]
             {
-                UnityEditor.SessionState.GetString(GetCoverageHandler.CoverageAttemptKey, ""),
+                UnityEditor.SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, ""),
                 "editorCompiling=" + UnityEditor.EditorApplication.isCompiling,
                 "editorUpdating=" + UnityEditor.EditorApplication.isUpdating,
                 "trackerCompiling=" + UnityLeanMcpCompilationTracker.IsCompiling,

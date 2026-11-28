@@ -17,7 +17,6 @@ namespace UnityLeanMcp
             public CachedRunSnapshot(UnityTestRunState state, string json) { State = state; Json = json; }
         }
 
-        private static UnityTestRunState s_CachedRunState;
         private static CachedRunSnapshot s_CachedRunSnapshot;
         private static string s_CancellationSignalRunId;
         private static string s_CancellationMonitorRunId;
@@ -28,7 +27,6 @@ namespace UnityLeanMcp
 
         internal static void ClearCachedRunState()
         {
-            Volatile.Write(ref s_CachedRunState, null);
             Volatile.Write(ref s_CachedRunSnapshot, null);
         }
 
@@ -41,7 +39,6 @@ namespace UnityLeanMcp
             }
 
             Volatile.Write(ref s_CachedRunSnapshot, new CachedRunSnapshot(state, JsonUtility.ToJson(state)));
-            Volatile.Write(ref s_CachedRunState, state);
         }
 
         private static string[] CloneStringArray(string[] source) =>
@@ -126,9 +123,9 @@ namespace UnityLeanMcp
 
         internal static UnityTestRunState ReadRunningState()
         {
-            var cached = Volatile.Read(ref s_CachedRunState);
+            var cached = Volatile.Read(ref s_CachedRunSnapshot);
             if (cached != null)
-                return cached;
+                return cached.State;
 
             try
             {
@@ -143,10 +140,9 @@ namespace UnityLeanMcp
                 if (state == null || state.runId != activeOpId)
                     return null;
 
-                var published = Interlocked.CompareExchange(ref s_CachedRunState, state, null);
-                if (published == null)
-                    Interlocked.CompareExchange(ref s_CachedRunSnapshot, new CachedRunSnapshot(state, JsonUtility.ToJson(state)), null);
-                return published ?? state;
+                var newSnapshot = new CachedRunSnapshot(state, JsonUtility.ToJson(state));
+                var published = Interlocked.CompareExchange(ref s_CachedRunSnapshot, newSnapshot, null);
+                return (published ?? newSnapshot).State;
             }
             catch (Exception ex)
             {
@@ -163,15 +159,12 @@ namespace UnityLeanMcp
         internal static bool TryReadRunningStateJson(string operationId, out string json)
         {
             json = null;
-            var state = Volatile.Read(ref s_CachedRunState);
             var snapshot = Volatile.Read(ref s_CachedRunSnapshot);
-            if (state != null)
+            if (snapshot != null && snapshot.State != null)
             {
-                if (!string.IsNullOrEmpty(operationId) && state.runId != operationId)
+                if (!string.IsNullOrEmpty(operationId) && snapshot.State.runId != operationId)
                     return false;
-                if (snapshot != null &&
-                    (ReferenceEquals(snapshot.State, state) || snapshot.State.runId == state.runId) &&
-                    !string.IsNullOrEmpty(snapshot.Json))
+                if (!string.IsNullOrEmpty(snapshot.Json))
                 {
                     json = snapshot.Json;
                     return true;
@@ -209,9 +202,9 @@ namespace UnityLeanMcp
         /// </summary>
         internal static WorkerTestRunStateSnapshot ReadThreadSafeSnapshot()
         {
-            var cached = Volatile.Read(ref s_CachedRunState);
-            if (cached != null)
-                return new WorkerTestRunStateSnapshot(cached.runId);
+            var cached = Volatile.Read(ref s_CachedRunSnapshot);
+            if (cached?.State != null)
+                return new WorkerTestRunStateSnapshot(cached.State.runId);
 
             return WorkerThreadSnapshots.TryReadTestRunState(UnityLeanMcpPaths.TestRunningFile, out var snapshot)
                 ? snapshot
@@ -466,11 +459,10 @@ namespace UnityLeanMcp
                 if (state == null || state.runId != runId)
                     return false;
 
-                var cached = Volatile.Read(ref s_CachedRunState);
-                if (cached != null && cached.runId == runId &&
-                    Interlocked.CompareExchange(ref s_CachedRunState, null, cached) == cached)
+                var cached = Volatile.Read(ref s_CachedRunSnapshot);
+                if (cached?.State != null && cached.State.runId == runId)
                 {
-                    Volatile.Write(ref s_CachedRunSnapshot, null);
+                    Interlocked.CompareExchange(ref s_CachedRunSnapshot, null, cached);
                 }
 
                 return CommandHelper.DeleteFileWithRetry(UnityLeanMcpPaths.TestRunningFile);

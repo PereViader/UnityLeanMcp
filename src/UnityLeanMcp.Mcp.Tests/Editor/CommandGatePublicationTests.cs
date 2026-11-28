@@ -89,14 +89,14 @@ public sealed class CommandGatePublicationTests : IDisposable
         string path = Path.Combine(_root, "coverage-result.json");
         UnityEngine.TestTools.Coverage.enabled = previouslyEnabled;
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin("test", runId, "running", out _));
-        GetCoverageHandler.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
         PrepareCoverageForRun(runId);
         RunTestsHandler.MarkCoverageRunStarted(runId);
         RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
         UnityCommandGate.WriteAtomicHook = (_, _, _) =>
         {
             Assert.Equal(previouslyEnabled, UnityEngine.TestTools.Coverage.enabled);
-            Assert.NotEmpty(SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!);
+            Assert.NotEmpty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
             throw new IOException("locked result");
         };
 
@@ -104,24 +104,24 @@ public sealed class CommandGatePublicationTests : IDisposable
 
         if (!previouslyEnabled)
         {
-            GetCoverageHandler.ObserveCompilationStarted();
-            GetCoverageHandler.ObserveCompilationFinished();
+            CoverageLifecycleManager.ObserveCompilationStarted();
+            CoverageLifecycleManager.ObserveCompilationFinished();
         }
 
         Assert.Equal(previouslyEnabled, UnityEngine.TestTools.Coverage.enabled);
         Assert.True(UnityCommandGate.IsOwnedBy(runId, "test"));
         Assert.True(UnityCommandGate.HasPendingResult(runId));
-        Assert.NotEmpty(SessionState.GetString(GetCoverageHandler.CoverageAttemptKey, "")!);
-        string captured = SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!;
+        Assert.NotEmpty(SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        string captured = SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!;
         for (int i = 0; i < 6; i++) EditorApplication.Tick();
-        Assert.True(string.IsNullOrEmpty(SessionState.GetString(GetCoverageHandler.CoverageAttemptKey, "")),
-            SessionState.GetString(GetCoverageHandler.CoverageAttemptKey, "")!);
+        Assert.True(string.IsNullOrEmpty(SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")),
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
         Assert.True(UnityCommandGate.HasPendingResult(runId));
-        typeof(UnityCommandGate).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
+        typeof(PendingResultPublisher).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
         typeof(UnityCommandGate).GetField("s_Snapshot", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
         UnityCommandGate.WriteAtomicHook = (p, json, _) => File.WriteAllText(p, json);
         UnityCommandGate.InitializeMainThread();
-        Assert.Equal(captured, SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!);
+        Assert.Equal(captured, SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
         Assert.Null(UnityCommandGate.ReadSnapshot());
         var result = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunResult>(File.ReadAllText(path));
         Assert.Equal("available", result!.coverageStatus);
@@ -134,15 +134,15 @@ public sealed class CommandGatePublicationTests : IDisposable
         const string runId = "capture-error";
         UnityEngine.TestTools.Coverage.enabled = false;
         UnityCommandGate.TryBegin("test", runId, "running", out _);
-        GetCoverageHandler.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
         PrepareCoverageForRun(runId);
         RunTestsHandler.MarkCoverageRunStarted(runId);
         RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
         UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc = () => throw new InvalidOperationException("capture failed");
         string path = Path.Combine(_root, "capture-error.json");
         UnityCommandGate.PublishResult("test", runId, path, "{\"runId\":\"capture-error\",\"success\":true,\"resultState\":\"Passed\"}");
-        GetCoverageHandler.ObserveCompilationStarted();
-        GetCoverageHandler.ObserveCompilationFinished();
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         Assert.False(UnityEngine.TestTools.Coverage.enabled);
         Assert.True(UnityCommandGate.HasPendingResult(runId));
         Assert.True(UnityCommandGate.IsOwnedBy(runId, "test"));
@@ -163,7 +163,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         bool previouslyEnabled = failurePoint != "setting";
         UnityEngine.TestTools.Coverage.enabled = previouslyEnabled;
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
-        GetCoverageHandler.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
         PrepareCoverageForRun(runId);
         RunTestsHandler.MarkCoverageRunStarted(runId);
         RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
@@ -193,8 +193,8 @@ public sealed class CommandGatePublicationTests : IDisposable
                 UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilationAction = () =>
                 {
                     if (failuresRemaining-- > 0) throw new IOException("temporary compilation request failure");
-                    GetCoverageHandler.ObserveCompilationStarted();
-                    GetCoverageHandler.ObserveCompilationFinished();
+                    CoverageLifecycleManager.ObserveCompilationStarted();
+                    CoverageLifecycleManager.ObserveCompilationFinished();
                 };
             }
         }
@@ -210,8 +210,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         UnityEditor.AssetDatabase.RefreshFunc = null;
         UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilationAction = () =>
         {
-            GetCoverageHandler.ObserveCompilationStarted();
-            GetCoverageHandler.ObserveCompilationFinished();
+            CoverageLifecycleManager.ObserveCompilationStarted();
+            CoverageLifecycleManager.ObserveCompilationFinished();
         };
         for (int i = 0; i < 8 && !File.Exists(path); i++) EditorApplication.Tick();
 
@@ -243,7 +243,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
         UnityEditor.EditorApplication.isCompiling = false;
         UnityEditor.EditorApplication.isUpdating = false;
-        SessionState.SetString(GetCoverageHandler.CapturedCoverageKey,
+        SessionState.SetString(CoverageLifecycleManager.CapturedCoverageKey,
             "{\"runId\":\"prior-coverage\",\"inputIdentity\":\"prior\",\"files\":[]}");
 
         int testsExecuted = 0;
@@ -261,7 +261,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         {
             UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilationAction = () =>
             {
-                GetCoverageHandler.ObserveCompilationStarted();
+                CoverageLifecycleManager.ObserveCompilationStarted();
                 throw new IOException("injected request failure after compilation started");
             };
         }
@@ -269,8 +269,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         {
             UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilationAction = () =>
             {
-                GetCoverageHandler.ObserveCompilationStarted();
-                GetCoverageHandler.ObserveCompilationFinished();
+                CoverageLifecycleManager.ObserveCompilationStarted();
+                CoverageLifecycleManager.ObserveCompilationFinished();
             };
             UnityEngine.TestTools.Coverage.SetEnabledAction = enabled =>
             {
@@ -287,7 +287,7 @@ public sealed class CommandGatePublicationTests : IDisposable
             Assert.Equal(failurePoint == "enable-setting" ? "RUNNING" : "FAILURE Failed to initialize code coverage: injected " +
                 (failurePoint == "begin-refresh" ? "baseline refresh failure" :
                     failurePoint == "begin-request-started" ? "request failure after compilation started" : "baseline compilation request failure"), acknowledgement);
-            Assert.Empty(SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!);
+            Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
 
             if (failurePoint == "enable-setting")
             {
@@ -300,7 +300,7 @@ public sealed class CommandGatePublicationTests : IDisposable
             Assert.False(File.Exists(responsePath));
 
             if (failurePoint == "begin-request-started")
-                GetCoverageHandler.ObserveCompilationFinished();
+                CoverageLifecycleManager.ObserveCompilationFinished();
             UnityEngine.TestTools.Coverage.SetEnabledAction = null;
             UnityEditor.AssetDatabase.RefreshFunc = null;
             UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilationAction = null;
@@ -313,7 +313,7 @@ public sealed class CommandGatePublicationTests : IDisposable
             Assert.False(result!.success);
             Assert.Equal(OperationStatus.Interrupted, result.resultState);
             Assert.Equal("unavailable", result.coverageStatus);
-            Assert.Empty(SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!);
+            Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
         }
         finally
         {
@@ -342,13 +342,13 @@ public sealed class CommandGatePublicationTests : IDisposable
             new UnityEngine.TestTools.CoveredSequencePoint { filename = "Assets/Foo.cs", line = 1, hitCount = 1 },
             new UnityEngine.TestTools.CoveredSequencePoint { filename = "Assets/foo.cs", line = 2, hitCount = 0 }
         } : Array.Empty<UnityEngine.TestTools.CoveredSequencePoint>();
-        GetCoverageHandler.ClearCapturedCoverage();
-        GetCoverageHandler.BeginCoverageAttempt("case-distinct");
+        CoverageLifecycleManager.ClearCapturedCoverage();
+        CoverageLifecycleManager.BeginCoverageAttempt("case-distinct");
         PrepareCoverageForRun("case-distinct");
         RunTestsHandler.MarkCoverageRunStarted("case-distinct");
         RunTestsHandler.MarkCoverageRunCompleted("case-distinct", complete: true);
-        Assert.True(GetCoverageHandler.CaptureCoverage("case-distinct"));
-        using var document = System.Text.Json.JsonDocument.Parse(SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!);
+        Assert.True(CoverageLifecycleManager.CaptureCoverage("case-distinct"));
+        using var document = System.Text.Json.JsonDocument.Parse(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
         var reports = document.RootElement.GetProperty("files").EnumerateArray().ToArray();
         bool windows = OperatingSystem.IsWindows();
         Assert.Equal(windows ? 2 : 4, reports.Length);
@@ -357,8 +357,8 @@ public sealed class CommandGatePublicationTests : IDisposable
             Assert.Equal(1, reports.Single(r => r.GetProperty("path").GetString() == "Assets/Foo.cs").GetProperty("coveredPoints").GetInt32());
             Assert.Equal(0, reports.Single(r => r.GetProperty("path").GetString() == "Assets/foo.cs").GetProperty("coveredPoints").GetInt32());
         }
-        Assert.Equal(windows, GetCoverageHandler.MatchesAnyFilter("Assets/foo.cs", new List<string> { "Assets/Foo.cs" }));
-        Assert.Equal(windows, GetCoverageHandler.MatchesAnyFilter("Assets/child/Foo.cs", new List<string> { "Assets/Child/" }));
+        Assert.Equal(windows, RealPathResolver.MatchesAnyFilter("Assets/foo.cs", new List<string> { "Assets/Foo.cs" }));
+        Assert.Equal(windows, RealPathResolver.MatchesAnyFilter("Assets/child/Foo.cs", new List<string> { "Assets/Child/" }));
         using var stream = new MemoryStream();
         using var writer = new StreamWriter(stream) { AutoFlush = true };
         GetCoverageHandler.WriteCoverage(new List<string> { "Assets/Foo.cs" }, _root, writer);
@@ -366,7 +366,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         using var query = System.Text.Json.JsonDocument.Parse(ProtocolCodec.UnescapeLine(response.Substring("SUCCESS ".Length)));
         Assert.Single(query.RootElement.GetProperty("files").EnumerateArray());
 
-        string snapshot = SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!;
+        string snapshot = SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!;
         for (int i = 0; i < 2; i++)
         {
             using var repeatedStream = new MemoryStream();
@@ -379,12 +379,12 @@ public sealed class CommandGatePublicationTests : IDisposable
         using var invalidWriter = new StreamWriter(invalidStream) { AutoFlush = true };
         new GetCoverageHandler().Handle("{\"paths\":[\"Assets/Missing.cs\"]}", invalidWriter);
         Assert.StartsWith("FAILURE Path does not exist", System.Text.Encoding.UTF8.GetString(invalidStream.ToArray()).TrimStart('\uFEFF'));
-        Assert.Equal(snapshot, SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, ""));
+        Assert.Equal(snapshot, SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, ""));
 
         using var failingStream = new MemoryStream();
         using var failingWriter = new ThrowingCoverageWriter(failingStream);
         Assert.Throws<IOException>(() => GetCoverageHandler.WriteCoverage(new List<string> { "Assets/Foo.cs" }, _root, failingWriter));
-        Assert.Equal(snapshot, SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, ""));
+        Assert.Equal(snapshot, SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, ""));
         Assert.Contains("SUCCESS", ReadCoverageAgain());
 
         string ReadCoverageAgain()
@@ -426,7 +426,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Equal(2, attempts);
 
         // Simulate lost managed state while native SessionState survives.
-        typeof(UnityCommandGate).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
+        typeof(PendingResultPublisher).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
         typeof(UnityCommandGate).GetField("s_Snapshot", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
         UnityCommandGate.InitializeMainThread();
         Assert.True(UnityCommandGate.IsOwnedBy("owner", "eval"));
@@ -1131,7 +1131,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         var pathCache = new Dictionary<string, string>(StringComparer.Ordinal);
         var filters = new List<string> { "" };
 
-        GetCoverageHandler.ProcessMethod(sampleMethod, _root, filters, pointsByFile, pathCache);
+        CoverageSequencePointHarvester.ProcessMethod(sampleMethod, _root, filters, pointsByFile, pathCache);
 
         Assert.Single(pointsByFile);
         Assert.True(pointsByFile.TryGetValue("Assets/Scripts/Sample.cs", out var recordedPoints));
@@ -1146,7 +1146,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         {
             [rawFile] = "Assets/Cached/CustomMapped.cs"
         };
-        GetCoverageHandler.ProcessMethod(sampleMethod, _root, filters, pointsWithCustomCache, customCache);
+        CoverageSequencePointHarvester.ProcessMethod(sampleMethod, _root, filters, pointsWithCustomCache, customCache);
         Assert.True(pointsWithCustomCache.ContainsKey("Assets/Cached/CustomMapped.cs"));
     }
 
@@ -1258,7 +1258,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         const string runId = "coverage-assertion-failure";
         UnityEngine.TestTools.Coverage.enabled = false;
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
-        GetCoverageHandler.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
         PrepareCoverageForRun(runId);
         var state = new UnityLeanMcp.UnityTestRunState
         {
@@ -1290,10 +1290,10 @@ public sealed class CommandGatePublicationTests : IDisposable
             }
         });
 
-        Assert.NotEmpty(SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!);
-        Assert.Equal("restoring", GetCoverageHandler.GetCoverageAttemptPhase(runId));
-        GetCoverageHandler.ObserveCompilationStarted();
-        GetCoverageHandler.ObserveCompilationFinished();
+        Assert.NotEmpty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+        Assert.Equal("restoring", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         for (int i = 0; i < 6; i++) EditorApplication.Tick();
 
         string resultPath = UnityLeanMcpPaths.GetTestResultsFile(runId);
@@ -1314,7 +1314,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         string runId = "coverage-partial-" + terminalKind;
         UnityEngine.TestTools.Coverage.enabled = false;
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
-        GetCoverageHandler.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
         PrepareCoverageForRun(runId);
         var state = new UnityLeanMcp.UnityTestRunState
         {
@@ -1346,10 +1346,10 @@ public sealed class CommandGatePublicationTests : IDisposable
             PassCount = 1
         });
 
-        Assert.Empty(SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!);
-        Assert.Equal("restoring", GetCoverageHandler.GetCoverageAttemptPhase(runId));
-        GetCoverageHandler.ObserveCompilationStarted();
-        GetCoverageHandler.ObserveCompilationFinished();
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+        Assert.Equal("restoring", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         for (int i = 0; i < 6; i++) EditorApplication.Tick();
 
         string resultPath = UnityLeanMcpPaths.GetTestResultsFile(runId);
@@ -1359,7 +1359,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.False(result!.success);
         Assert.Equal("unavailable", result.coverageStatus);
         Assert.Null(UnityCommandGate.ReadSnapshot());
-        Assert.Empty(SessionState.GetString(GetCoverageHandler.CapturedCoverageKey, "")!);
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
     }
 
     [Theory]
@@ -1456,28 +1456,28 @@ public sealed class CommandGatePublicationTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(UnityLeanMcpPaths.TestRunningFile)!);
         File.WriteAllText(UnityLeanMcpPaths.TestRunningFile, UnityEngine.JsonUtility.ToJson(state));
         RunTestsHandler.ClearCachedRunState();
-        GetCoverageHandler.BeginCoverageAttempt(runId);
-        GetCoverageHandler.ObserveCompilationStarted();
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.ObserveCompilationStarted();
 
         if (cancelPhase == "enabling")
         {
-            GetCoverageHandler.ObserveCompilationFinished();
+            CoverageLifecycleManager.ObserveCompilationFinished();
             for (int i = 0; i < 5; i++)
-                Assert.Equal(i == 4, GetCoverageHandler.AdvanceCoverageLifecycle(runId, restoration: false));
-            Assert.True(GetCoverageHandler.EstablishCoverageBaseline(runId));
-            Assert.Equal("enabling", GetCoverageHandler.GetCoverageAttemptPhase(runId));
-            GetCoverageHandler.ObserveCompilationStarted();
+                Assert.Equal(i == 4, CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+            Assert.True(CoverageLifecycleManager.EstablishCoverageBaseline(runId));
+            Assert.Equal("enabling", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
+            CoverageLifecycleManager.ObserveCompilationStarted();
         }
 
         Assert.True(UnityCommandGate.TryRequestCancellation(runId, out _));
         RunTestsHandler.WriteCancelledResult(runId);
 
-        Assert.Equal("restoring", GetCoverageHandler.GetCoverageAttemptPhase(runId));
+        Assert.Equal("restoring", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
         Assert.True(UnityCommandGate.IsOwnedBy(runId, OperationKinds.Test));
         Assert.False(File.Exists(resultPath));
 
-        GetCoverageHandler.ObserveCompilationStarted();
-        GetCoverageHandler.ObserveCompilationFinished();
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         for (int i = 0; i < 8 && !File.Exists(resultPath); i++)
             EditorApplication.Tick();
 
@@ -1494,7 +1494,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         string path = Path.Combine(_root, "coverage-reload-restored.json");
         UnityEngine.TestTools.Coverage.enabled = false;
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
-        GetCoverageHandler.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
         PrepareCoverageForRun(runId);
         RunTestsHandler.MarkCoverageRunStarted(runId);
         RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
@@ -1508,20 +1508,20 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.True(UnityCommandGate.HasPendingResult(runId));
 
         // Simulate domain reload where static state is lost and RefreshRequired starts true.
-        typeof(UnityCommandGate).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
+        typeof(PendingResultPublisher).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
         typeof(UnityCommandGate).GetField("s_Snapshot", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, null);
         UnityLeanMcpCompilationTracker.RefreshRequired = true;
         UnityCommandGate.WriteAtomicHook = (p, json, _) => File.WriteAllText(p, json);
 
         UnityCommandGate.InitializeMainThread();
-        GetCoverageHandler.ObserveCompilationStarted();
-        GetCoverageHandler.ObserveCompilationFinished();
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         for (int i = 0; i < 8 && !File.Exists(path); i++)
             EditorApplication.Tick();
 
         Assert.True(File.Exists(path));
         Assert.Null(UnityCommandGate.ReadSnapshot());
-        Assert.Empty(SessionState.GetString(GetCoverageHandler.CoverageAttemptKey, "")!);
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
         var result = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunResult>(File.ReadAllText(path));
         Assert.NotNull(result);
         Assert.Equal("available", result!.coverageStatus);
@@ -1536,7 +1536,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         string path = Path.Combine(_root, runId + ".json");
         UnityEngine.TestTools.Coverage.enabled = false;
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
-        GetCoverageHandler.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
         PrepareCoverageForRun(runId);
         RunTestsHandler.MarkCoverageRunStarted(runId);
         RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
@@ -1544,14 +1544,14 @@ public sealed class CommandGatePublicationTests : IDisposable
         if (duringRefresh)
         {
             UnityLeanMcpCompilationTracker.RefreshRequired = true;
-            UnityEditor.AssetDatabase.RefreshFunc = _ => GetCoverageHandler.ObserveCompilationStarted();
+            UnityEditor.AssetDatabase.RefreshFunc = _ => CoverageLifecycleManager.ObserveCompilationStarted();
         }
         else
         {
             UnityLeanMcpCompilationTracker.RefreshRequired = false;
             UnityEngine.TestTools.Coverage.SetEnabledAction = enabled =>
             {
-                if (!enabled) GetCoverageHandler.ObserveCompilationStarted();
+                if (!enabled) CoverageLifecycleManager.ObserveCompilationStarted();
             };
         }
 
@@ -1564,7 +1564,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.False(File.Exists(path));
 
         // Only finish is observed (start already fired synchronously inside Refresh/Coverage.enabled).
-        GetCoverageHandler.ObserveCompilationFinished();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         for (int i = 0; i < 8 && !File.Exists(path); i++)
             EditorApplication.Tick();
 
@@ -1669,23 +1669,23 @@ public sealed class CommandGatePublicationTests : IDisposable
         UnityLeanMcpCompilationTracker.AwaitingCompilationStart = false;
         UnityLeanMcpCompilationTracker.CompilationInProgress = false;
         UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
-        GetCoverageHandler.ObserveCompilationStarted();
-        GetCoverageHandler.ObserveCompilationFinished();
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         for (int i = 0; i < 5; i++)
-            Assert.Equal(i == 4, GetCoverageHandler.AdvanceCoverageLifecycle(runId, restoration: false));
-        Assert.True(GetCoverageHandler.CoverageBaselineDiskInputsMatch(runId));
-        Assert.True(GetCoverageHandler.EstablishCoverageBaseline(runId));
+            Assert.Equal(i == 4, CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+        Assert.True(CoverageLifecycleManager.CoverageBaselineDiskInputsMatch(runId));
+        Assert.True(CoverageLifecycleManager.EstablishCoverageBaseline(runId));
 
-        if (GetCoverageHandler.GetCoverageAttemptPhase(runId) == "enabling")
+        if (CoverageLifecycleManager.GetCoverageAttemptPhase(runId) == "enabling")
         {
-            GetCoverageHandler.ObserveCompilationStarted();
-            GetCoverageHandler.ObserveCompilationFinished();
+            CoverageLifecycleManager.ObserveCompilationStarted();
+            CoverageLifecycleManager.ObserveCompilationFinished();
             for (int i = 0; i < 5; i++)
-                Assert.Equal(i == 4, GetCoverageHandler.AdvanceCoverageLifecycle(runId, restoration: false));
-            Assert.True(GetCoverageHandler.CoverageInputsMatchAttempt(runId));
-            GetCoverageHandler.MarkCoverageInstrumentationSettled(runId);
+                Assert.Equal(i == 4, CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+            Assert.True(CoverageLifecycleManager.CoverageInputsMatchAttempt(runId));
+            CoverageLifecycleManager.MarkCoverageInstrumentationSettled(runId);
         }
-        Assert.Equal("preparing", GetCoverageHandler.GetCoverageAttemptPhase(runId));
+        Assert.Equal("preparing", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
     }
 
     [Theory]
@@ -1797,25 +1797,25 @@ public sealed class CommandGatePublicationTests : IDisposable
         UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
         UnityEditor.Compilation.CompilationPipeline.RequestScriptCompilationAction = () => compilationRequests++;
 
-        GetCoverageHandler.BeginCoverageAttempt(runId);
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
         Assert.Equal(1, compilationRequests);
 
-        GetCoverageHandler.ObserveCompilationStarted();
-        GetCoverageHandler.ObserveCompilationFinished();
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
         for (int i = 0; i < 5; i++)
-            Assert.Equal(i == 4, GetCoverageHandler.AdvanceCoverageLifecycle(runId, restoration: false));
-        Assert.True(GetCoverageHandler.EstablishCoverageBaseline(runId));
-        Assert.Equal("enabling", GetCoverageHandler.GetCoverageAttemptPhase(runId));
+            Assert.Equal(i == 4, CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+        Assert.True(CoverageLifecycleManager.EstablishCoverageBaseline(runId));
+        Assert.Equal("enabling", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
         Assert.True(UnityEngine.TestTools.Coverage.enabled);
 
         // 1 tick to issue enable compilation request + 20 ticks no-op fallback + 5 ticks idle settlement.
         for (int i = 0; i < 26; i++)
-            Assert.Equal(i == 25, GetCoverageHandler.AdvanceCoverageLifecycle(runId, restoration: false));
+            Assert.Equal(i == 25, CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
 
         Assert.Equal(2, compilationRequests);
-        Assert.Equal("enabling", GetCoverageHandler.GetCoverageAttemptPhase(runId));
-        GetCoverageHandler.MarkCoverageInstrumentationSettled(runId);
-        Assert.Equal("preparing", GetCoverageHandler.GetCoverageAttemptPhase(runId));
+        Assert.Equal("enabling", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
+        CoverageLifecycleManager.MarkCoverageInstrumentationSettled(runId);
+        Assert.Equal("preparing", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
     }
 
     [Fact]
@@ -1896,8 +1896,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.LastRegisteredCallbacks = null;
         UnityEngine.TestTools.Coverage.enabled = false;
         UnityEngine.TestTools.Coverage.SetEnabledAction = null;
-        SessionState.EraseString(GetCoverageHandler.CoverageAttemptKey);
-        GetCoverageHandler.ClearCapturedCoverage();
+        SessionState.EraseString(CoverageLifecycleManager.CoverageAttemptKey);
+        CoverageLifecycleManager.ClearCapturedCoverage();
         UnityEngine.TestTools.Coverage.GetSequencePointsForFunc = null;
         UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc = null;
         UnityEditor.Compilation.CompilationPipeline.GetPrecompiledAssemblyPathsFunc = null;

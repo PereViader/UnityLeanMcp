@@ -72,6 +72,7 @@ if (int.TryParse(Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_POLL_INTERVA
 builder.Services.AddSingleton(new UnityClientOptions(PollIntervalMs: defaultPollInterval));
 builder.Services.AddSingleton<IUnityClient, UnityClient>();
 builder.Services.AddSingleton<IDiagnosticFormatter, DiagnosticFormatter>();
+builder.Services.AddSingleton<UnityToolOutputFormatter>();
 builder.Services.AddSingleton<UnityTools>();
 builder.Services.AddSingleton<UnityResources>();
 

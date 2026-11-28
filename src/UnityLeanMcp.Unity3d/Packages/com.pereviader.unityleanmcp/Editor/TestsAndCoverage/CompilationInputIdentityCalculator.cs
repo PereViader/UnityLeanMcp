@@ -26,7 +26,7 @@ namespace UnityLeanMcp
         }
 
         private static readonly Dictionary<string, CachedFileDigest> s_ImmutablePackageFileDigestCache =
-            new Dictionary<string, CachedFileDigest>(GetCoverageHandler.PathComparer);
+            new Dictionary<string, CachedFileDigest>(RealPathResolver.PathComparer);
 
         internal static string ComputeCompilationInputIdentity() =>
             ComputeCompilationInputIdentity(out _);
@@ -37,7 +37,7 @@ namespace UnityLeanMcp
             var manifest = new StringBuilder();
             var diskManifest = new StringBuilder();
             var diskPaths = CollectCompilationInputFiles(projectRoot);
-            var contentPaths = new SortedSet<string>(diskPaths, GetCoverageHandler.PathComparer);
+            var contentPaths = new SortedSet<string>(diskPaths, RealPathResolver.PathComparer);
 
             AppendIdentity(manifest, "unity", Application.unityVersion);
             AppendIdentity(manifest, "optimization", CompilationPipeline.codeOptimization.ToString());
@@ -50,7 +50,7 @@ namespace UnityLeanMcp
                 AppendIdentity(manifest, "flags", assembly.flags);
                 AppendIdentity(manifest, "defines", string.Join("\u001f", assembly.defines.OrderBy(d => d, StringComparer.Ordinal)));
 
-                foreach (string source in assembly.sourceFiles.OrderBy(p => p, GetCoverageHandler.PathComparer))
+                foreach (string source in assembly.sourceFiles.OrderBy(p => p, RealPathResolver.PathComparer))
                 {
                     string path = ResolveCompilerPath(source, projectRoot);
                     AppendIdentity(manifest, "source", path);
@@ -62,7 +62,7 @@ namespace UnityLeanMcp
                     AppendIdentity(manifest, "assembly-reference", reference.name);
                 }
 
-                foreach (string reference in assembly.compiledAssemblyReferences.OrderBy(p => p, GetCoverageHandler.PathComparer))
+                foreach (string reference in assembly.compiledAssemblyReferences.OrderBy(p => p, RealPathResolver.PathComparer))
                 {
                     AppendIdentity(manifest, "compiled-reference", NormalizeCompilerPath(reference));
                 }
@@ -81,7 +81,7 @@ namespace UnityLeanMcp
             }
 
             string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
-            foreach (string path in userPrecompiled.Select(p => ResolveCompilerPath(p, projectRoot)).OrderBy(p => p, GetCoverageHandler.PathComparer))
+            foreach (string path in userPrecompiled.Select(p => ResolveCompilerPath(p, projectRoot)).OrderBy(p => p, RealPathResolver.PathComparer))
             {
                 AppendIdentity(manifest, "user-binary", path);
                 contentPaths.Add(path);
@@ -184,14 +184,14 @@ namespace UnityLeanMcp
                 return false;
             string normCandidate = candidatePath.Replace('\\', '/').TrimEnd('/');
             string normDir = directoryPath.Replace('\\', '/').TrimEnd('/');
-            return normCandidate.Equals(normDir, GetCoverageHandler.PathComparison) ||
-                normCandidate.StartsWith(normDir + "/", GetCoverageHandler.PathComparison);
+            return normCandidate.Equals(normDir, RealPathResolver.PathComparison) ||
+                normCandidate.StartsWith(normDir + "/", RealPathResolver.PathComparison);
         }
 
         private static SortedSet<string> CollectCompilationInputFiles(string projectRoot)
         {
-            var paths = new SortedSet<string>(GetCoverageHandler.PathComparer);
-            var inputDirectories = new SortedSet<string>(GetCoverageHandler.PathComparer)
+            var paths = new SortedSet<string>(RealPathResolver.PathComparer);
+            var inputDirectories = new SortedSet<string>(RealPathResolver.PathComparer)
             {
                 Path.Combine(projectRoot, "Assets"),
                 Path.Combine(projectRoot, "Packages")

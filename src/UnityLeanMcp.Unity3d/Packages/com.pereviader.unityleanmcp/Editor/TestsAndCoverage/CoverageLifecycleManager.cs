@@ -293,6 +293,9 @@ namespace UnityLeanMcp
                 });
         }
 
+        private const int IdleSettleUpdates = 5;
+        private const int FallbackTriggerUpdates = 20;
+
         private static bool AdvanceSettledPhase(
             CoverageAttempt attempt, ref int idleUpdates, bool waitingForCompilation, bool canFallback, Action onFallback)
         {
@@ -300,11 +303,11 @@ namespace UnityLeanMcp
             {
                 idleUpdates++;
                 WriteCoverageAttempt(attempt);
-                return idleUpdates >= 5;
+                return idleUpdates >= IdleSettleUpdates;
             }
             if (canFallback)
             {
-                if (++idleUpdates >= 20) { onFallback(); idleUpdates = 0; }
+                if (++idleUpdates >= FallbackTriggerUpdates) { onFallback(); idleUpdates = 0; }
                 WriteCoverageAttempt(attempt);
             }
             return false;

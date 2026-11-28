@@ -264,9 +264,33 @@ namespace UnityLeanMcp
             }
         }
 
+        private enum AuditCategory
+        {
+            MissingScripts = 0,
+            BrokenReferences = 1,
+            BrokenUnityEvents = 2,
+            MaterialAndShaderIssues = 3,
+            SceneHygieneIssues = 4
+        }
+
+        private sealed class AuditCategoryBucket
+        {
+            public List<string> Items { get; } = new List<string>();
+            public int CharacterCount { get; set; }
+            public int SuppressedCount { get; set; }
+        }
+
         private sealed class AuditReport
         {
             private const int PerCategoryReservedCharacters = 4096;
+            private readonly AuditCategoryBucket[] _buckets =
+            {
+                new AuditCategoryBucket(),
+                new AuditCategoryBucket(),
+                new AuditCategoryBucket(),
+                new AuditCategoryBucket(),
+                new AuditCategoryBucket()
+            };
 
             public string ScopeDescription { get; set; }
             public int MaxIssuesPerCategory { get; }
@@ -274,46 +298,51 @@ namespace UnityLeanMcp
             public int EstimatedCharacterCount { get; private set; }
             public string TruncationNote { get; set; }
 
-            public List<string> MissingScripts { get; } = new List<string>();
-            public List<string> BrokenReferences { get; } = new List<string>();
-            public List<string> BrokenUnityEvents { get; } = new List<string>();
-            public List<string> MaterialAndShaderIssues { get; } = new List<string>();
-            public List<string> SceneHygieneIssues { get; } = new List<string>();
+            public List<string> MissingScripts => _buckets[(int)AuditCategory.MissingScripts].Items;
+            public List<string> BrokenReferences => _buckets[(int)AuditCategory.BrokenReferences].Items;
+            public List<string> BrokenUnityEvents => _buckets[(int)AuditCategory.BrokenUnityEvents].Items;
+            public List<string> MaterialAndShaderIssues => _buckets[(int)AuditCategory.MaterialAndShaderIssues].Items;
+            public List<string> SceneHygieneIssues => _buckets[(int)AuditCategory.SceneHygieneIssues].Items;
 
-            private int _missingScriptsChars;
-            private int _brokenReferencesChars;
-            private int _brokenUnityEventsChars;
-            private int _materialAndShaderIssuesChars;
-            private int _sceneHygieneIssuesChars;
+            public int MissingScriptsSuppressed => _buckets[(int)AuditCategory.MissingScripts].SuppressedCount;
+            public int BrokenReferencesSuppressed => _buckets[(int)AuditCategory.BrokenReferences].SuppressedCount;
+            public int BrokenUnityEventsSuppressed => _buckets[(int)AuditCategory.BrokenUnityEvents].SuppressedCount;
+            public int MaterialAndShaderIssuesSuppressed => _buckets[(int)AuditCategory.MaterialAndShaderIssues].SuppressedCount;
+            public int SceneHygieneIssuesSuppressed => _buckets[(int)AuditCategory.SceneHygieneIssues].SuppressedCount;
 
-            public int MissingScriptsSuppressed { get; private set; }
-            public int BrokenReferencesSuppressed { get; private set; }
-            public int BrokenUnityEventsSuppressed { get; private set; }
-            public int MaterialAndShaderIssuesSuppressed { get; private set; }
-            public int SceneHygieneIssuesSuppressed { get; private set; }
+            public int TotalIssues
+            {
+                get
+                {
+                    int total = 0;
+                    for (int i = 0; i < _buckets.Length; i++) total += _buckets[i].Items.Count;
+                    return total;
+                }
+            }
 
-            public int TotalIssues =>
-                MissingScripts.Count +
-                BrokenReferences.Count +
-                BrokenUnityEvents.Count +
-                MaterialAndShaderIssues.Count +
-                SceneHygieneIssues.Count;
-
-            public int TotalSuppressed =>
-                MissingScriptsSuppressed +
-                BrokenReferencesSuppressed +
-                BrokenUnityEventsSuppressed +
-                MaterialAndShaderIssuesSuppressed +
-                SceneHygieneIssuesSuppressed;
+            public int TotalSuppressed
+            {
+                get
+                {
+                    int total = 0;
+                    for (int i = 0; i < _buckets.Length; i++) total += _buckets[i].SuppressedCount;
+                    return total;
+                }
+            }
 
             public bool IsOutputBudgetReached => EstimatedCharacterCount >= DefaultMaxOutputCharacters;
 
-            public bool AreAllCategoriesCapped =>
-                MissingScripts.Count >= MaxIssuesPerCategory &&
-                BrokenReferences.Count >= MaxIssuesPerCategory &&
-                BrokenUnityEvents.Count >= MaxIssuesPerCategory &&
-                MaterialAndShaderIssues.Count >= MaxIssuesPerCategory &&
-                SceneHygieneIssues.Count >= MaxIssuesPerCategory;
+            public bool AreAllCategoriesCapped
+            {
+                get
+                {
+                    for (int i = 0; i < _buckets.Length; i++)
+                    {
+                        if (_buckets[i].Items.Count < MaxIssuesPerCategory) return false;
+                    }
+                    return true;
+                }
+            }
 
             public bool IsReportFull => IsOutputBudgetReached || AreAllCategoriesCapped;
 
@@ -323,69 +352,26 @@ namespace UnityLeanMcp
                 MaxIssuesPerCategory = Math.Max(1, maxIssuesPerCategory);
             }
 
-            public bool TryAddMissingScript(string message)
-            {
-                int suppressed = MissingScriptsSuppressed;
-                bool added = TryAddToCategory(MissingScripts, ref _missingScriptsChars, ref suppressed, message);
-                MissingScriptsSuppressed = suppressed;
-                return added;
-            }
+            public bool TryAddMissingScript(string message) => TryAdd(AuditCategory.MissingScripts, message);
+            public bool TryAddBrokenReference(string message) => TryAdd(AuditCategory.BrokenReferences, message);
+            public bool TryAddBrokenUnityEvent(string message) => TryAdd(AuditCategory.BrokenUnityEvents, message);
+            public bool TryAddMaterialAndShaderIssue(string message) => TryAdd(AuditCategory.MaterialAndShaderIssues, message);
+            public bool TryAddSceneHygieneIssue(string message) => TryAdd(AuditCategory.SceneHygieneIssues, message);
 
-            public bool TryAddBrokenReference(string message)
+            private bool TryAdd(AuditCategory category, string message)
             {
-                int suppressed = BrokenReferencesSuppressed;
-                bool added = TryAddToCategory(BrokenReferences, ref _brokenReferencesChars, ref suppressed, message);
-                BrokenReferencesSuppressed = suppressed;
-                return added;
-            }
-
-            public bool TryAddBrokenUnityEvent(string message)
-            {
-                int suppressed = BrokenUnityEventsSuppressed;
-                bool added = TryAddToCategory(BrokenUnityEvents, ref _brokenUnityEventsChars, ref suppressed, message);
-                BrokenUnityEventsSuppressed = suppressed;
-                return added;
-            }
-
-            public bool TryAddMaterialAndShaderIssue(string message)
-            {
-                int suppressed = MaterialAndShaderIssuesSuppressed;
-                bool added = TryAddToCategory(MaterialAndShaderIssues, ref _materialAndShaderIssuesChars, ref suppressed, message);
-                MaterialAndShaderIssuesSuppressed = suppressed;
-                return added;
-            }
-
-            public bool TryAddSceneHygieneIssue(string message)
-            {
-                int suppressed = SceneHygieneIssuesSuppressed;
-                bool added = TryAddToCategory(SceneHygieneIssues, ref _sceneHygieneIssuesChars, ref suppressed, message);
-                SceneHygieneIssuesSuppressed = suppressed;
-                return added;
-            }
-
-            private bool TryAddToCategory(List<string> list, ref int categoryChars, ref int suppressedCount, string message)
-            {
-                if (list.Count >= MaxIssuesPerCategory)
+                AuditCategoryBucket bucket = _buckets[(int)category];
+                if (bucket.Items.Count >= MaxIssuesPerCategory ||
+                    (IsOutputBudgetReached && bucket.Items.Count > 0 && bucket.CharacterCount >= PerCategoryReservedCharacters) ||
+                    (bucket.Items.Count > 0 && bucket.CharacterCount >= DefaultMaxOutputCharacters))
                 {
-                    suppressedCount++;
-                    return false;
-                }
-
-                if (IsOutputBudgetReached && list.Count > 0 && categoryChars >= PerCategoryReservedCharacters)
-                {
-                    suppressedCount++;
-                    return false;
-                }
-
-                if (list.Count > 0 && categoryChars >= DefaultMaxOutputCharacters)
-                {
-                    suppressedCount++;
+                    bucket.SuppressedCount++;
                     return false;
                 }
 
                 int itemCost = (message != null ? message.Length : 0) + 2;
-                list.Add(message);
-                categoryChars += itemCost;
+                bucket.Items.Add(message);
+                bucket.CharacterCount += itemCost;
                 EstimatedCharacterCount += itemCost;
                 return true;
             }

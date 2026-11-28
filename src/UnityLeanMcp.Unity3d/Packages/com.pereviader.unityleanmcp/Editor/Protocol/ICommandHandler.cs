@@ -14,6 +14,9 @@ namespace UnityLeanMcp
         CommandExecutionTarget ExecutionTarget { get; }
         bool IsMutating => false;
         bool RequiresCompilationSettled => false;
+        string OperationKind => null;
+        bool AllowsPendingRefreshInPlayMode => false;
+        bool IsExitCommand => false;
         void Handle(string payload, StreamWriter writer);
     }
 }

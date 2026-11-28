@@ -56,12 +56,12 @@ namespace UnityLeanMcpTests
 
     public class UnityLeanMcpServerBootstrapTests
     {
-        private static readonly FieldInfo HandlersField = typeof(UnityLeanMcpServer).GetField(
+        private static readonly FieldInfo HandlersField = typeof(CommandHandlerRegistry).GetField(
             "s_Handlers", BindingFlags.NonPublic | BindingFlags.Static);
-        private static readonly FieldInfo DefaultsRegisteredField = typeof(UnityLeanMcpServer).GetField(
+        private static readonly FieldInfo DefaultsRegisteredField = typeof(CommandHandlerRegistry).GetField(
             "s_DefaultHandlersRegistered", BindingFlags.NonPublic | BindingFlags.Static);
-        private static readonly MethodInfo RegisterDefaultHandlersMethod = typeof(UnityLeanMcpServer).GetMethod(
-            "RegisterDefaultHandlers", BindingFlags.NonPublic | BindingFlags.Static);
+        private static readonly MethodInfo RegisterDefaultHandlersMethod = typeof(CommandHandlerRegistry).GetMethod(
+            "EnsureDefaultHandlers", BindingFlags.NonPublic | BindingFlags.Static);
 
         [SetUp]
         public void ClearRegistryBeforeTest()

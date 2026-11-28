@@ -44,9 +44,6 @@ namespace UnityLeanMcp
 
         private static readonly Dictionary<string, List<string>> s_AssemblyDiagnostics = new Dictionary<string, List<string>>();
         private static readonly object s_DiagnosticsLock = new object();
-        private static readonly System.Text.RegularExpressions.Regex s_LeadingLocationRegex = new System.Text.RegularExpressions.Regex(
-            @"^(?<file>(?:[a-zA-Z]:[\\/]|/|(?:Assets|Packages|[A-Za-z0-9_.\-@\+\(\)]+)[\\/])[^:\r\n'""]*?)(?:\((?<line>\d+)(?:,\s*(?<col>\d+))?\)|:(?<line>\d+)(?::(?<col>\d+))?)?:\s*(?<rest>.*)$",
-            System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
         private static readonly System.Text.RegularExpressions.Regex s_IsErrorRegex = new System.Text.RegularExpressions.Regex(
             @"^(?!(?:warning|info)\b)(?:(?:[a-zA-Z]:[\\/])?[^:\r\n]+(?:\(\d+(?:,\s*\d+)?\)|:\d+(?::\d+)?)?:\s*)?error(?::|\s|$)",
@@ -59,13 +56,22 @@ namespace UnityLeanMcp
             RefreshErrorLogCapture.RecordError(message, stackTrace, type);
         }
 
+        private enum CompilationLifecyclePhase
+        {
+            None = 0,
+            AwaitingStart = 1,
+            InProgress = 2,
+            Finished = 3
+        }
+
+        private const int CleanRefreshSettledUpdates = 1;
+        private const int DirtyRefreshSettledUpdates = 5;
+
         private static volatile bool s_IsCompiling;
         private static volatile bool s_IsUpdating;
         private static volatile bool s_RefreshPending;
         private static volatile bool s_ScriptCompilationFailed;
-        private static volatile bool s_AwaitingCompilationStart;
-        private static volatile bool s_CompilationInProgress;
-        private static volatile bool s_CompilationFinished;
+        private static int s_CompilationPhase;
         // Conservative latch for changes reported by Unity's project-change
         // notification. It starts set after a domain load because the client
         // cannot safely assume that an earlier process refreshed this domain.
@@ -102,43 +108,31 @@ namespace UnityLeanMcp
 
         public static bool AwaitingCompilationStart
         {
-            get => s_AwaitingCompilationStart;
-            set
-            {
-                s_AwaitingCompilationStart = value;
-                if (value)
-                {
-                    s_CompilationInProgress = false;
-                    s_CompilationFinished = false;
-                }
-            }
+            get => Volatile.Read(ref s_CompilationPhase) == (int)CompilationLifecyclePhase.AwaitingStart;
+            set => SetCompilationPhase(CompilationLifecyclePhase.AwaitingStart, value);
         }
 
         public static bool CompilationInProgress
         {
-            get => s_CompilationInProgress;
-            set
-            {
-                s_CompilationInProgress = value;
-                if (value)
-                {
-                    s_AwaitingCompilationStart = false;
-                    s_CompilationFinished = false;
-                }
-            }
+            get => Volatile.Read(ref s_CompilationPhase) == (int)CompilationLifecyclePhase.InProgress;
+            set => SetCompilationPhase(CompilationLifecyclePhase.InProgress, value);
         }
 
         public static bool CompilationFinished
         {
-            get => s_CompilationFinished;
-            set
+            get => Volatile.Read(ref s_CompilationPhase) == (int)CompilationLifecyclePhase.Finished;
+            set => SetCompilationPhase(CompilationLifecyclePhase.Finished, value);
+        }
+
+        private static void SetCompilationPhase(CompilationLifecyclePhase phase, bool enabled)
+        {
+            if (enabled)
             {
-                s_CompilationFinished = value;
-                if (value)
-                {
-                    s_AwaitingCompilationStart = false;
-                    s_CompilationInProgress = false;
-                }
+                Interlocked.Exchange(ref s_CompilationPhase, (int)phase);
+            }
+            else
+            {
+                Interlocked.CompareExchange(ref s_CompilationPhase, (int)CompilationLifecyclePhase.None, (int)phase);
             }
         }
 
@@ -168,7 +162,7 @@ namespace UnityLeanMcp
                 (operation.Kind == OperationKinds.Refresh || operation.Kind == OperationKinds.Recompile);
             if (!resumingCompilation)
             {
-                string activeOpJson = SessionState.GetString("UnityLeanMcp_ActiveOp", null);
+                string activeOpJson = SessionState.GetString(UnityCommandGate.SessionKey, null);
                 if (!string.IsNullOrEmpty(activeOpJson))
                 {
                     try
@@ -378,7 +372,7 @@ namespace UnityLeanMcp
                 if (!string.IsNullOrEmpty(projectRoot))
                 {
                     projectRoot = projectRoot.Replace('\\', '/').TrimEnd('/');
-                    if (normalized.StartsWith(projectRoot + "/", StringComparison.OrdinalIgnoreCase))
+                    if (normalized.StartsWith(projectRoot + "/", RealPathResolver.PathComparison))
                     {
                         normalized = normalized.Substring(projectRoot.Length + 1);
                     }
@@ -405,19 +399,12 @@ namespace UnityLeanMcp
                 msg = msg.Substring(0, newlineIdx).Trim();
             }
 
-            var leadingMatch = s_LeadingLocationRegex.Match(msg);
-            if (leadingMatch.Success)
+            if (DiagnosticLocationParser.TryExtractLeadingLocation(msg, out string parsedFile, out int parsedLine, out int parsedColumn, out string rest))
             {
-                file = leadingMatch.Groups["file"].Value;
-                if (leadingMatch.Groups["line"].Success)
-                {
-                    line = int.TryParse(leadingMatch.Groups["line"].Value, out int parsedLine) ? parsedLine : 0;
-                }
-                if (leadingMatch.Groups["col"].Success)
-                {
-                    column = int.TryParse(leadingMatch.Groups["col"].Value, out int parsedCol) ? parsedCol : 0;
-                }
-                msg = leadingMatch.Groups["rest"].Value;
+                file = parsedFile;
+                line = parsedLine;
+                column = parsedColumn;
+                msg = rest;
             }
 
             string typeStr = isError ? "error" : "warning";
@@ -474,7 +461,7 @@ namespace UnityLeanMcp
             {
                 CompilationInProgress = true;
             }
-            else if (s_CompilationInProgress && !s_IsCompiling && !EditorApplication.isCompiling)
+            else if (CompilationInProgress && !s_IsCompiling && !EditorApplication.isCompiling)
             {
                 CompilationFinished = true;
                 WriteActiveErrorsToFile();
@@ -497,10 +484,10 @@ namespace UnityLeanMcp
             {
                 if (!s_RefreshPending && !s_IsCompiling && !EditorApplication.isCompiling)
                 {
-                    s_AwaitingCompilationStart = false;
+                    AwaitingCompilationStart = false;
                 }
                 s_ObservedOperationId = null;
-                Interlocked.Exchange(ref s_SettledUpdateCount, 0);
+                s_SettledUpdateCount = 0;
                 return;
             }
 
@@ -523,12 +510,12 @@ namespace UnityLeanMcp
             if (s_ObservedOperationId != snap.OperationId)
             {
                 s_ObservedOperationId = snap.OperationId;
-                Interlocked.Exchange(ref s_SettledUpdateCount, 0);
+                s_SettledUpdateCount = 0;
             }
 
-            if (s_RefreshPending || s_CompilationInProgress || EditorApplication.isCompiling || EditorApplication.isUpdating)
+            if (s_RefreshPending || CompilationInProgress || EditorApplication.isCompiling || EditorApplication.isUpdating)
             {
-                Interlocked.Exchange(ref s_SettledUpdateCount, 0);
+                s_SettledUpdateCount = 0;
                 if (snap.Status != OperationStatus.WaitingForUnity)
                 {
                     UnityCommandGate.Update(snap.OperationId, OperationStatus.WaitingForUnity);
@@ -537,8 +524,8 @@ namespace UnityLeanMcp
             }
 
             bool isCleanRefresh = snap.Kind == OperationKinds.Refresh && !s_RefreshRequired;
-            int requiredSettledCount = isCleanRefresh ? 1 : 5;
-            if (Interlocked.Increment(ref s_SettledUpdateCount) < requiredSettledCount)
+            int requiredSettledCount = isCleanRefresh ? CleanRefreshSettledUpdates : DirtyRefreshSettledUpdates;
+            if (++s_SettledUpdateCount < requiredSettledCount)
             {
                 return;
             }
@@ -563,12 +550,10 @@ namespace UnityLeanMcp
                 UnityLeanMcpPaths.GetRefreshResultFile(snap.OperationId), json);
             RefreshErrorLogCapture.StopActiveCapture();
             RefreshErrorLogCapture.Clear();
-            s_AwaitingCompilationStart = false;
-            s_CompilationInProgress = false;
-            s_CompilationFinished = false;
+            Interlocked.Exchange(ref s_CompilationPhase, (int)CompilationLifecyclePhase.None);
             s_RefreshRequired = false;
             s_ObservedOperationId = null;
-            Interlocked.Exchange(ref s_SettledUpdateCount, 0);
+            s_SettledUpdateCount = 0;
         }
 
         internal static bool TryReadRefreshResultThreadSafe(string operationId, out WorkerRefreshResultSnapshot result)

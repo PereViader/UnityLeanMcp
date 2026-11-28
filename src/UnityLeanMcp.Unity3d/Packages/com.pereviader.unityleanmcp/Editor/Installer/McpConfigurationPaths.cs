@@ -154,18 +154,9 @@ namespace UnityLeanMcp
             }
         }
 
-        private static bool PathsEqual(string left, string right)
-        {
-            return string.Equals(
-                left.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                right.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                GetPathComparison());
-        }
+        private static bool PathsEqual(string left, string right) => RealPathResolver.PathsEqual(left, right);
 
-        internal static StringComparison GetPathComparison()
-        {
-            return GetPathComparison(RuntimeInformation.IsOSPlatform);
-        }
+        internal static StringComparison GetPathComparison() => RealPathResolver.PathComparison;
 
         internal static StringComparison GetPathComparison(Func<OSPlatform, bool> isOSPlatform)
         {

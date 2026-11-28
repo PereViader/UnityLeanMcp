@@ -228,7 +228,7 @@ public sealed class RoslynCompilerHelperTests
     [InlineData("", false, null)]
     public void EvalHandler_TryExtractImportedNamespace_ParsesDirectivesAccurately(string directive, bool expectedSuccess, string? expectedNamespace)
     {
-        bool actualSuccess = UnityLeanMcp.EvalHandler.TryExtractImportedNamespace(directive, out string? actualNamespace);
+        bool actualSuccess = UnityLeanMcp.RoslynSyntaxInspector.TryExtractImportedNamespace(directive, out string? actualNamespace);
 
         Assert.Equal(expectedSuccess, actualSuccess);
         Assert.Equal(expectedNamespace, actualNamespace);

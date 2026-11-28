@@ -105,15 +105,15 @@ public sealed class OperationIdValidationTests : IDisposable
     [Fact]
     public void UnityCommandGate_RetryPendingResult_DiscardsInvalidPendingResultInsteadOfLooping()
     {
-        Type pendingType = typeof(UnityCommandGate).GetNestedType("PendingResult", BindingFlags.NonPublic)!;
+        Type pendingType = typeof(PendingResultPublisher).GetNestedType("PendingResult", BindingFlags.NonPublic)!;
         object pending = Activator.CreateInstance(pendingType)!;
         pendingType.GetField("Kind")!.SetValue(pending, OperationKinds.Eval);
         pendingType.GetField("OperationId")!.SetValue(pending, "../evil");
         pendingType.GetField("Path")!.SetValue(pending, Path.Combine(UnityLeanMcpPaths.TempDir, "evil.json"));
         pendingType.GetField("Json")!.SetValue(pending, "{}");
-        typeof(UnityCommandGate).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, pending);
+        typeof(PendingResultPublisher).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, pending);
 
-        MethodInfo retryMethod = typeof(UnityCommandGate).GetMethod("RetryPendingResult", BindingFlags.NonPublic | BindingFlags.Static)!;
+        MethodInfo retryMethod = typeof(PendingResultPublisher).GetMethod("RetryPendingResult", BindingFlags.NonPublic | BindingFlags.Static)!;
         retryMethod.Invoke(null, null);
 
         Assert.False(UnityCommandGate.HasPendingResult("../evil"));
@@ -235,15 +235,15 @@ public sealed class OperationIdValidationTests : IDisposable
     {
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Eval, "valid-active-op", OperationStatus.Running, out _));
 
-        Type pendingType = typeof(UnityCommandGate).GetNestedType("PendingResult", BindingFlags.NonPublic)!;
+        Type pendingType = typeof(PendingResultPublisher).GetNestedType("PendingResult", BindingFlags.NonPublic)!;
         object pending = Activator.CreateInstance(pendingType)!;
         pendingType.GetField("Kind")!.SetValue(pending, OperationKinds.Eval);
         pendingType.GetField("OperationId")!.SetValue(pending, emptyOperationId);
         pendingType.GetField("Path")!.SetValue(pending, Path.Combine(UnityLeanMcpPaths.TempDir, "empty.json"));
         pendingType.GetField("Json")!.SetValue(pending, "{}");
-        typeof(UnityCommandGate).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, pending);
+        typeof(PendingResultPublisher).GetField("s_PendingResult", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, pending);
 
-        MethodInfo retryMethod = typeof(UnityCommandGate).GetMethod("RetryPendingResult", BindingFlags.NonPublic | BindingFlags.Static)!;
+        MethodInfo retryMethod = typeof(PendingResultPublisher).GetMethod("RetryPendingResult", BindingFlags.NonPublic | BindingFlags.Static)!;
         retryMethod.Invoke(null, null);
 
         Assert.False(UnityCommandGate.HasPendingResult(emptyOperationId!));

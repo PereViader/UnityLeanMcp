@@ -518,7 +518,7 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
     [InlineData(null, false)]
     public void DiagnosticFormatter_IsEvalSynthetic_IdentifiesSyntheticFileNames(string? file, bool expected)
     {
-        Assert.Equal(expected, DiagnosticFormatter.IsEvalSynthetic(file));
+        Assert.Equal(expected, FileUriBuilder.IsEvalSynthetic(file));
     }
 
     [Theory]
@@ -528,7 +528,7 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
     [InlineData("snippet")]
     public void DiagnosticFormatter_BuildFileUri_WhenSyntheticFile_ReturnsEmpty(string file)
     {
-        string uri = DiagnosticFormatter.BuildFileUri(file, 1, "C:/Repo");
+        string uri = FileUriBuilder.BuildFileUri(file, 1, "C:/Repo");
         Assert.Equal(string.Empty, uri);
     }
 
@@ -547,7 +547,7 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
     [InlineData("/home/user/repo/Assets/Scripts/Foo.cs", 10, "C:/Repo", "file:///home/user/repo/Assets/Scripts/Foo.cs#L10")]
     public void BuildFileUri_WindowsAndPosixPaths_FormatsCorrectFileUris(string file, int line, string projectRoot, string expectedUri)
     {
-        string uri = DiagnosticFormatter.BuildFileUri(file, line, projectRoot);
+        string uri = FileUriBuilder.BuildFileUri(file, line, projectRoot);
         Assert.Equal(expectedUri, uri);
     }
 
@@ -578,7 +578,7 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
         string projectRoot,
         string expectedUri)
     {
-        Assert.Equal(expectedUri, DiagnosticFormatter.BuildFileUri(file, line, projectRoot));
+        Assert.Equal(expectedUri, FileUriBuilder.BuildFileUri(file, line, projectRoot));
     }
 
     [Fact]
@@ -607,7 +607,7 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
         int line,
         string expectedUri)
     {
-        Assert.Equal(expectedUri, DiagnosticFormatter.BuildFileUri(fileUri, line, "C:/Project"));
+        Assert.Equal(expectedUri, FileUriBuilder.BuildFileUri(fileUri, line, "C:/Project"));
     }
 
     [Theory]
@@ -624,7 +624,7 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
         string? projectRoot,
         string expectedUri)
     {
-        Assert.Equal(expectedUri, DiagnosticFormatter.BuildFileUri(file, line, projectRoot));
+        Assert.Equal(expectedUri, FileUriBuilder.BuildFileUri(file, line, projectRoot));
     }
 
     [Theory]
@@ -637,7 +637,7 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
         string? projectRoot,
         string expectedUri)
     {
-        Assert.Equal(expectedUri, DiagnosticFormatter.BuildFileUri(file, line, projectRoot));
+        Assert.Equal(expectedUri, FileUriBuilder.BuildFileUri(file, line, projectRoot));
     }
 
     [Theory]
@@ -650,16 +650,16 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
         int line,
         string expectedUri)
     {
-        Assert.Equal(expectedUri, DiagnosticFormatter.BuildFileUri(file, line, "C:/Project"));
+        Assert.Equal(expectedUri, FileUriBuilder.BuildFileUri(file, line, "C:/Project"));
     }
 
     [Fact]
     public void BuildFileUri_CrossDriveAndUnanchoredUnc_ProducesValidUris()
     {
-        Assert.Equal("file://server/share/file.cs", DiagnosticFormatter.BuildFileUri(@"\\server\share\file.cs", null, "C:/Project"));
-        Assert.Equal("file://server/share/file.cs", DiagnosticFormatter.BuildFileUri("//server/share/file.cs", null, "C:/Project"));
-        Assert.Equal("file:///D:/OtherDrive/Assets/Script.cs#L99", DiagnosticFormatter.BuildFileUri("D:/OtherDrive/Assets/Script.cs", 99, "C:/Project"));
-        Assert.Equal("file:///D:/OtherDrive/Assets/Script.cs#L99", DiagnosticFormatter.BuildFileUri(@"D:\OtherDrive\Assets\Script.cs", 99, "C:/Project"));
+        Assert.Equal("file://server/share/file.cs", FileUriBuilder.BuildFileUri(@"\\server\share\file.cs", null, "C:/Project"));
+        Assert.Equal("file://server/share/file.cs", FileUriBuilder.BuildFileUri("//server/share/file.cs", null, "C:/Project"));
+        Assert.Equal("file:///D:/OtherDrive/Assets/Script.cs#L99", FileUriBuilder.BuildFileUri("D:/OtherDrive/Assets/Script.cs", 99, "C:/Project"));
+        Assert.Equal("file:///D:/OtherDrive/Assets/Script.cs#L99", FileUriBuilder.BuildFileUri(@"D:\OtherDrive\Assets\Script.cs", 99, "C:/Project"));
     }
 
     [Fact]
@@ -1067,6 +1067,21 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
                 diagnosticText, projectRoot, successTrailer, failureTrailer, isSuccess, maxWarnings, isEval);
         }
 
+        public string FormatCompilerDiagnostics(
+            IReadOnlyList<StructuredCompilerDiagnostic> diagnostics,
+            string? rawDiagnosticText,
+            string? projectRoot,
+            string? successTrailer = null,
+            string? failureTrailer = null,
+            bool isSuccess = false,
+            int maxWarnings = DiagnosticFormatter.DefaultMaxWarnings,
+            bool isEval = false)
+        {
+            FormatCompilerDiagnosticsCalled = true;
+            return DiagnosticFormatter.Default.FormatCompilerDiagnostics(
+                diagnostics, rawDiagnosticText, projectRoot, successTrailer, failureTrailer, isSuccess, maxWarnings, isEval);
+        }
+
         public string FormatDiagnostic(StructuredCompilerDiagnostic diagnostic, string? projectRoot, bool isEval = false)
         {
             FormatDiagnosticCalled = true;
@@ -1085,6 +1100,15 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
         public List<StructuredCompilerDiagnostic> ParseCompilerDiagnostics(string? diagnosticText) => [];
         public string FormatCompilerDiagnostics(
             string? diagnosticText,
+            string? projectRoot,
+            string? successTrailer = null,
+            string? failureTrailer = null,
+            bool isSuccess = false,
+            int maxWarnings = DiagnosticFormatter.DefaultMaxWarnings,
+            bool isEval = false) => "CUSTOM_FORMATTED_DIAGNOSTIC";
+        public string FormatCompilerDiagnostics(
+            IReadOnlyList<StructuredCompilerDiagnostic> diagnostics,
+            string? rawDiagnosticText,
             string? projectRoot,
             string? successTrailer = null,
             string? failureTrailer = null,

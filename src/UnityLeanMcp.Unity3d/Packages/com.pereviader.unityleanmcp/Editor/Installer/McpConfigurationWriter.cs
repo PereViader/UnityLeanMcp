@@ -66,18 +66,7 @@ namespace UnityLeanMcp
 
         internal static void WriteAtomic(string path, string content)
         {
-            string directory = Path.GetDirectoryName(Path.GetFullPath(path));
-            Directory.CreateDirectory(directory);
-            string staging = Path.Combine(directory, ".unity-mcp-" + Guid.NewGuid().ToString("N") + ".tmp");
-            try
-            {
-                File.WriteAllText(staging, content, new UTF8Encoding(false));
-                UnityLeanMcpStaticHistoryWriter.MoveWithOverwrite(staging, path);
-            }
-            finally
-            {
-                if (File.Exists(staging)) File.Delete(staging);
-            }
+            AtomicFileWriter.Write(path, content, null, attempts: 1, retryDelayMs: 0);
         }
 
         public static void AppendCodexMcpConfig(string configPath, string mcpDir)

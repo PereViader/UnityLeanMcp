@@ -19,62 +19,21 @@ namespace UnityLeanMcp
             }
 
             string resultFilePath = UnityLeanMcpPaths.GetTestResultsFile(operationId);
-
-            if (!string.IsNullOrEmpty(resultFilePath) && File.Exists(resultFilePath))
-            {
-                try
+            PollHelper.PollOperationResult(
+                operationId,
+                OperationKinds.Test,
+                resultFilePath,
+                writer,
+                WriteTerminalResult,
+                w =>
                 {
-                    if (WorkerThreadSnapshots.TryReadOperationResult(resultFilePath, out var res))
+                    if (RunTestsHandler.TryReadRunningStateJson(operationId, out string json))
                     {
-                        if (string.IsNullOrEmpty(operationId) || res.OperationId == operationId)
-                        {
-                            WriteTerminalResult(res, writer);
-                            return;
-                        }
+                        w.WriteLine($"RUNNING {ProtocolCodec.EscapeLine(json)}");
+                        return true;
                     }
-                }
-                catch
-                {
-                }
-            }
-
-            if (RunTestsHandler.TryReadRunningStateJson(operationId, out string json))
-            {
-                string escapedJson = ProtocolCodec.EscapeLine(json);
-                writer.WriteLine($"RUNNING {escapedJson}");
-                return;
-            }
-
-            var operation = UnityCommandGate.ReadSnapshot();
-            if (operation != null)
-            {
-                if ((!string.IsNullOrEmpty(operationId) && operation.OperationId != operationId) ||
-                    !string.Equals(operation.Kind, OperationKinds.Test, StringComparison.OrdinalIgnoreCase))
-                {
-                    writer.WriteLine($"BUSY {operation.Kind} {operation.OperationId}");
-                }
-                else if (operation.Status == OperationStatus.Interrupted)
-                {
-                    writer.WriteLine("INTERRUPTION Unity editor restarted before the operation completed.");
-                }
-                else
-                {
-                    writer.WriteLine("RUNNING");
-                }
-                return;
-            }
-
-            if (!string.IsNullOrEmpty(resultFilePath) && File.Exists(resultFilePath))
-            {
-                if (WorkerThreadSnapshots.TryReadOperationResult(resultFilePath, out var res) &&
-                    (string.IsNullOrEmpty(operationId) || res.OperationId == operationId))
-                {
-                    WriteTerminalResult(res, writer);
-                    return;
-                }
-            }
-
-            writer.WriteLine("IDLE");
+                    return false;
+                });
         }
 
         private static void WriteTerminalResult(WorkerOperationResultSnapshot res, StreamWriter writer)

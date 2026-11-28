@@ -336,10 +336,6 @@ namespace UnityLeanMcp
             Interlocked.Exchange(ref target, value);
         }
 
-        public static void EnsureInitialized()
-        {
-        }
-
         public static string FormatResult(object result, bool isVoidStatement = false, bool prettyPrint = true)
         {
             var context = new FormattingContext(MaxDepth, MaxItems, MaxOutputCharacters);
@@ -447,7 +443,7 @@ namespace UnityLeanMcp
 
             if (result is IEnumerable enumerable && !(result is string))
             {
-                return LimitOutput(FormatEnumerable(enumerable, child => FormatChild(child, prettyPrint, context, depth), prettyPrint), context);
+                return LimitOutput(FormatEnumerable(enumerable, child => FormatChild(child, prettyPrint, context, depth), context.MaxItems, prettyPrint), context);
             }
 
             string mathFormatted = FormatUnityMath(result);
@@ -687,39 +683,28 @@ namespace UnityLeanMcp
             if (validProps.Count == 0) return "{}";
 
             var sb = new StringBuilder();
-            if (prettyPrint)
+            sb.Append(prettyPrint ? "{\n" : "{ ");
+            string indent = prettyPrint ? "  " : string.Empty;
+            string separator = prettyPrint ? "," + Environment.NewLine : ", ";
+
+            for (int i = 0; i < validProps.Count; i++)
             {
-                sb.AppendLine("{");
-                for (int i = 0; i < validProps.Count; i++)
+                var prop = validProps[i];
+                object propVal = null;
+                try { propVal = prop.GetValue(value, null); } catch (Exception ex) { propVal = $"<error: {ex.Message}>"; }
+                string childStr = formatChild != null ? formatChild(propVal) : FormatResult(propVal, false, prettyPrint);
+                sb.Append(indent).Append(prop.Name).Append(" = ").Append(childStr);
+                if (i < validProps.Count - 1)
                 {
-                    var prop = validProps[i];
-                    object propVal = null;
-                    try { propVal = prop.GetValue(value, null); } catch (Exception ex) { propVal = $"<error: {ex.Message}>"; }
-                    string childStr = formatChild != null ? formatChild(propVal) : FormatResult(propVal, false, prettyPrint);
-                    sb.Append("  ").Append(prop.Name).Append(" = ").Append(childStr);
-                    if (i < validProps.Count - 1) sb.Append(",");
-                    sb.AppendLine();
+                    sb.Append(separator);
                 }
-                sb.Append("}");
             }
-            else
-            {
-                sb.Append("{ ");
-                for (int i = 0; i < validProps.Count; i++)
-                {
-                    var prop = validProps[i];
-                    object propVal = null;
-                    try { propVal = prop.GetValue(value, null); } catch (Exception ex) { propVal = $"<error: {ex.Message}>"; }
-                    string childStr = formatChild != null ? formatChild(propVal) : FormatResult(propVal, false, prettyPrint);
-                    sb.Append(prop.Name).Append(" = ").Append(childStr);
-                    if (i < validProps.Count - 1) sb.Append(", ");
-                }
-                sb.Append(" }");
-            }
+
+            sb.Append(prettyPrint ? Environment.NewLine + "}" : " }");
             return sb.ToString();
         }
 
-        private static string FormatEnumerable(IEnumerable enumerable, Func<object, string> childFormatter, bool prettyPrint)
+        private static string FormatEnumerable(IEnumerable enumerable, Func<object, string> childFormatter, int maxItems, bool prettyPrint)
         {
             var items = new List<string>();
             int count = 0;
@@ -727,7 +712,7 @@ namespace UnityLeanMcp
             foreach (var item in enumerable)
             {
                 count++;
-                if (count > MaxItems)
+                if (count > maxItems)
                 {
                     items.Add(ItemTruncationMarker);
                     break;

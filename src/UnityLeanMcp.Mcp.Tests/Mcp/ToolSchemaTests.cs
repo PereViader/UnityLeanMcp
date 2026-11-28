@@ -113,13 +113,13 @@ public sealed class ToolSchemaTests
     }
 
     [Fact]
-    public void UnityTestMode_Deserialization_WhenAll_ThrowsRemovedAllModeMessage()
+    public void UnityTestMode_Deserialization_WhenAll_ThrowsInvalidModeMessage()
     {
         var ex = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<UnityTestMode>("\"all\""));
-        Assert.Equal(TestModeParser.RemovedAllModeMessage, ex.Message);
+        Assert.Equal(TestModeParser.InvalidModeMessage, ex.Message);
 
         var exUpper = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<UnityTestMode>("\" ALL \""));
-        Assert.Equal(TestModeParser.RemovedAllModeMessage, exUpper.Message);
+        Assert.Equal(TestModeParser.InvalidModeMessage, exUpper.Message);
 
         var exInvalid = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<UnityTestMode>("\"smoketest\""));
         Assert.Equal(TestModeParser.InvalidModeMessage, exInvalid.Message);

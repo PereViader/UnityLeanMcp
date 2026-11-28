@@ -6,7 +6,7 @@ using System.Linq;
 
 namespace UnityLeanMcp.Mcp;
 
-internal sealed partial class UnityToolOutputFormatter
+public sealed partial class UnityToolOutputFormatter
 {
     public (string Text, bool Success) FormatTestRunResult(
         UnityTestRunResult result,
@@ -38,6 +38,8 @@ internal sealed partial class UnityToolOutputFormatter
             categoryNames,
             assemblyNames,
             projectRoot,
+            hasAnyFilter,
+            totalTests,
             failedOnly));
 
         FormatTestFailures(output, failedTests, projectRoot);
@@ -53,6 +55,8 @@ internal sealed partial class UnityToolOutputFormatter
         string[]? categoryNames,
         string[]? assemblyNames,
         string? projectRoot,
+        bool hasAnyFilter,
+        int totalTests,
         bool failedOnly = false)
     {
         if (result.ResultState == "CompileError")
@@ -68,17 +72,7 @@ internal sealed partial class UnityToolOutputFormatter
             McpOutputLimits.MaxFormattedOutputCharacters,
             McpOutputLimits.AggregateOutputTruncationMarker);
 
-        bool hasAnyFilter = (groupNames is { Length: > 0 }) ||
-                            (categoryNames is { Length: > 0 }) ||
-                            (testNames is { Length: > 0 }) ||
-                            (assemblyNames is { Length: > 0 });
-        int totalTests = result.PassCount + result.FailCount + result.SkipCount;
-
-        bool isInterrupted = result.Interrupted ||
-            string.Equals(result.ResultState, "Interrupted", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(result.ResultState, "Cancelled", StringComparison.OrdinalIgnoreCase);
-
-        if (isInterrupted)
+        if (result.Interrupted)
         {
             headerOutput.Append("Test run interrupted: ");
             headerOutput.AppendTrimmedBounded(

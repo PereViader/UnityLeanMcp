@@ -52,19 +52,14 @@ namespace UnityLeanMcp
 
             if (activeGo != null)
             {
-                string goName = "Unnamed";
-                bool activeSelf = false;
-                bool activeInHierarchy = false;
-                string tag = "Untagged";
-                int layer = 0;
-                string layerName = "";
-
-                try { goName = activeGo.name; } catch { }
-                try { activeSelf = activeGo.activeSelf; } catch { }
-                try { activeInHierarchy = activeGo.activeInHierarchy; } catch { }
-                try { tag = activeGo.tag; } catch { }
-                try { layer = activeGo.layer; } catch { }
-                try { layerName = LayerMask.LayerToName(layer); } catch { }
+                ReadGameObjectSummary(
+                    activeGo,
+                    out string goName,
+                    out bool activeSelf,
+                    out bool activeInHierarchy,
+                    out string tag,
+                    out int layer,
+                    out string layerName);
 
                 sb.AppendLine($"Active Selection (GameObject): \"{goName}\"");
                 string path = GetHierarchyPath(activeGo.transform);

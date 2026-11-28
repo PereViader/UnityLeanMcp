@@ -199,6 +199,36 @@ namespace UnityLeanMcp
             return $"RectTransform: anchoredPos={anchoredPos}, sizeDelta={sizeDelta}, rect=({rectW}x{rectH}), anchors=[{anchorMin} to {anchorMax}], pivot={pivot}";
         }
 
+        private static T SafeGet<T>(Func<T> getter, T fallback = default)
+        {
+            try
+            {
+                return getter();
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
+        private static void ReadGameObjectSummary(
+            GameObject go,
+            out string name,
+            out bool activeSelf,
+            out bool activeInHierarchy,
+            out string tag,
+            out int layer,
+            out string layerName)
+        {
+            name = SafeGet(() => go.name, "Unnamed");
+            activeSelf = SafeGet(() => go.activeSelf);
+            activeInHierarchy = SafeGet(() => go.activeInHierarchy);
+            tag = SafeGet(() => go.tag, "Untagged");
+            layer = SafeGet(() => go.layer);
+            int resolvedLayer = layer;
+            layerName = SafeGet(() => LayerMask.LayerToName(resolvedLayer), string.Empty);
+        }
+
         #endregion
     }
 }

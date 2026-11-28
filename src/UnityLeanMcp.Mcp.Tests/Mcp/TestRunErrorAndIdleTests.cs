@@ -73,7 +73,7 @@ public class TestRunErrorAndIdleTests
 
             Assert.False(result.Success);
             Assert.Equal("InvalidInput", result.ResultState);
-            Assert.Equal(TestModeParser.RemovedAllModeMessage, result.Message);
+            Assert.Equal(TestModeParser.InvalidModeMessage, result.Message);
         }
         finally
         {

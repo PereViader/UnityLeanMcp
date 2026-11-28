@@ -43,14 +43,10 @@ public class UnitySocketTransport : IUnitySocketTransport
             cts.CancelAfter(timeout);
         }
 
-        int timeoutMs = timeout > TimeSpan.Zero ? Math.Max(1, (int)Math.Ceiling(timeout.TotalMilliseconds)) : 0;
-
         try
         {
             using var client = new TcpClient();
             await client.ConnectAsync(IPAddress.Loopback, port, cts.Token);
-            client.ReceiveTimeout = timeoutMs;
-            client.SendTimeout = timeoutMs;
 
             using var stream = client.GetStream();
             using var reader = new StreamReader(stream, Encoding.UTF8);

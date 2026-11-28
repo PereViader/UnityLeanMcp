@@ -95,56 +95,51 @@ internal static class FileIoRetryHelper
 
     private static T RetryIo<T>(Func<T> action, int maxRetries, int delayMs)
     {
-        ValueTask<T> task = RetryIoCore(
-            _ => new ValueTask<T>(action()),
-            _ =>
+        int attempts = Math.Max(1, maxRetries);
+        for (int i = 0; i < attempts; i++)
+        {
+            try
+            {
+                return action();
+            }
+            catch (IOException) when (i < attempts - 1)
             {
                 Thread.Sleep(delayMs);
-                return ValueTask.CompletedTask;
-            },
-            maxRetries,
-            CancellationToken.None);
-        return task.GetAwaiter().GetResult();
+            }
+            catch (UnauthorizedAccessException) when (i < attempts - 1)
+            {
+                Thread.Sleep(delayMs);
+            }
+        }
+
+        throw new InvalidOperationException("Unreachable");
     }
 
-    private static Task<T> RetryIoAsync<T>(
+    private static async Task<T> RetryIoAsync<T>(
         Func<CancellationToken, Task<T>> action,
         int maxRetries,
         int delayMs,
         CancellationToken cancellationToken)
     {
-        return RetryIoCore(
-            ct => new ValueTask<T>(action(ct)),
-            ct => new ValueTask(Task.Delay(delayMs, ct)),
-            maxRetries,
-            cancellationToken).AsTask();
-    }
-
-    private static async ValueTask<T> RetryIoCore<T>(
-        Func<CancellationToken, ValueTask<T>> action,
-        Func<CancellationToken, ValueTask> delay,
-        int maxRetries,
-        CancellationToken cancellationToken)
-    {
-        for (int i = 0; i < maxRetries; i++)
+        int attempts = Math.Max(1, maxRetries);
+        for (int i = 0; i < attempts; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 return await action(cancellationToken).ConfigureAwait(false);
             }
-            catch (IOException) when (i < maxRetries - 1)
+            catch (IOException) when (i < attempts - 1)
             {
-                await delay(cancellationToken).ConfigureAwait(false);
+                await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
             }
-            catch (UnauthorizedAccessException) when (i < maxRetries - 1)
+            catch (UnauthorizedAccessException) when (i < attempts - 1)
             {
-                await delay(cancellationToken).ConfigureAwait(false);
+                await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
             }
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        return await action(cancellationToken).ConfigureAwait(false);
+        throw new InvalidOperationException("Unreachable");
     }
 
     internal static string ReadFileFromOffset(string path, long fromOffset = 0)

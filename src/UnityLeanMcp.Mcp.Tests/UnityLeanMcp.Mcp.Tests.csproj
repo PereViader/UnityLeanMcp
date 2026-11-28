@@ -31,6 +31,9 @@
 
   <ItemGroup>
     <!-- Server -->
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\AtomicFileWriter.cs" Link="LinkedEditor\Server\AtomicFileWriter.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\DomainReloadRecovery.cs" Link="LinkedEditor\Server\DomainReloadRecovery.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\PendingResultPublisher.cs" Link="LinkedEditor\Server\PendingResultPublisher.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\ServerThreadShutdown.cs" Link="LinkedEditor\Server\ServerThreadShutdown.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\UnityCommandGate.cs" Link="LinkedEditor\Server\UnityCommandGate.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\UnityLeanMcpDispatcher.cs" Link="LinkedEditor\Server\UnityLeanMcpDispatcher.cs" />
@@ -54,14 +57,20 @@
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Handlers\PollHelper.cs" Link="LinkedEditor\Handlers\PollHelper.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Handlers\PollRefreshHandler.cs" Link="LinkedEditor\Handlers\PollRefreshHandler.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Handlers\PollTestsHandler.cs" Link="LinkedEditor\Handlers\PollTestsHandler.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Handlers\RunTestsHandler.cs" Link="LinkedEditor\Handlers\RunTestsHandler.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Handlers\RunTestsHandler.CoveragePrep.cs" Link="LinkedEditor\Handlers\RunTestsHandler.CoveragePrep.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Handlers\RunTestsHandler.MonitorAndCancel.cs" Link="LinkedEditor\Handlers\RunTestsHandler.MonitorAndCancel.cs" />
 
     <!-- Compilation -->
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Compilation\DiagnosticLocationParser.cs" Link="LinkedEditor\Compilation\DiagnosticLocationParser.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Compilation\RefreshErrorLogCapture.cs" Link="LinkedEditor\Compilation\RefreshErrorLogCapture.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Compilation\UnityLeanMcpCompilationTracker.cs" Link="LinkedEditor\Compilation\UnityLeanMcpCompilationTracker.cs" />
 
     <!-- Eval -->
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Eval\ConsoleLogCapture.cs" Link="LinkedEditor\Eval\ConsoleLogCapture.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Eval\RoslynCompilerHelper.cs" Link="LinkedEditor\Eval\RoslynCompilerHelper.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Eval\RoslynReflectionHost.cs" Link="LinkedEditor\Eval\RoslynReflectionHost.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Eval\RoslynSyntaxInspector.cs" Link="LinkedEditor\Eval\RoslynSyntaxInspector.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Eval\UnityResultFormatter.cs" Link="LinkedEditor\Eval\UnityResultFormatter.cs" />
 
     <!-- TestsAndCoverage -->
@@ -69,9 +78,6 @@
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\TestsAndCoverage\CoverageLifecycleManager.cs" Link="LinkedEditor\TestsAndCoverage\CoverageLifecycleManager.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\TestsAndCoverage\CoverageSequencePointHarvester.cs" Link="LinkedEditor\TestsAndCoverage\CoverageSequencePointHarvester.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\TestsAndCoverage\MyTestCallbacks.cs" Link="LinkedEditor\TestsAndCoverage\MyTestCallbacks.cs" />
-    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\TestsAndCoverage\RunTestsHandler.cs" Link="LinkedEditor\TestsAndCoverage\RunTestsHandler.cs" />
-    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\TestsAndCoverage\RunTestsHandler.CoveragePrep.cs" Link="LinkedEditor\TestsAndCoverage\RunTestsHandler.CoveragePrep.cs" />
-    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\TestsAndCoverage\RunTestsHandler.MonitorAndCancel.cs" Link="LinkedEditor\TestsAndCoverage\RunTestsHandler.MonitorAndCancel.cs" />
 
     <!-- Inspect -->
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Inspect\UnityInspect.cs" Link="LinkedEditor\Inspect\UnityInspect.cs" />

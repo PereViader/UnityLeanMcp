@@ -172,8 +172,8 @@ namespace UnityLeanMcp
             try
             {
                 using (var so = new SerializedObject(comp))
+                using (var sp = so.GetIterator())
                 {
-                    var sp = so.GetIterator();
                     bool enterChildren = true;
 
                     while (sp.NextVisible(enterChildren))
@@ -201,14 +201,21 @@ namespace UnityLeanMcp
                             }
 
                             SerializedProperty elem0 = null;
-                            try { elem0 = sp.GetArrayElementAtIndex(0); } catch { }
-                            if (elem0 == null ||
-                                (elem0.propertyType != SerializedPropertyType.ObjectReference &&
-                                 elem0.propertyType != SerializedPropertyType.Generic &&
-                                 elem0.propertyType != SerializedPropertyType.ManagedReference &&
-                                 elem0.propertyType != SerializedPropertyType.ExposedReference))
+                            try
                             {
-                                enterChildren = false;
+                                try { elem0 = sp.GetArrayElementAtIndex(0); } catch { }
+                                if (elem0 == null ||
+                                    (elem0.propertyType != SerializedPropertyType.ObjectReference &&
+                                     elem0.propertyType != SerializedPropertyType.Generic &&
+                                     elem0.propertyType != SerializedPropertyType.ManagedReference &&
+                                     elem0.propertyType != SerializedPropertyType.ExposedReference))
+                                {
+                                    enterChildren = false;
+                                }
+                            }
+                            finally
+                            {
+                                elem0?.Dispose();
                             }
                             continue;
                         }
@@ -216,21 +223,31 @@ namespace UnityLeanMcp
                         // Check if this property is a UnityEvent (contains m_PersistentCalls.m_Calls)
                         if (sp.propertyType == SerializedPropertyType.Generic && !sp.isArray)
                         {
-                            var callsProp = sp.FindPropertyRelative("m_PersistentCalls.m_Calls");
-                            if (callsProp == null)
+                            SerializedProperty callsProp = null;
+                            try
                             {
-                                var persistentCallsProp = sp.FindPropertyRelative("m_PersistentCalls");
-                                if (persistentCallsProp != null)
+                                callsProp = sp.FindPropertyRelative("m_PersistentCalls.m_Calls");
+                                if (callsProp == null)
                                 {
-                                    callsProp = persistentCallsProp.FindPropertyRelative("m_Calls");
+                                    using (var persistentCallsProp = sp.FindPropertyRelative("m_PersistentCalls"))
+                                    {
+                                        if (persistentCallsProp != null)
+                                        {
+                                            callsProp = persistentCallsProp.FindPropertyRelative("m_Calls");
+                                        }
+                                    }
+                                }
+
+                                if (callsProp != null && callsProp.isArray)
+                                {
+                                    AuditUnityEventCalls(callsProp, compType.Name, propPath, ref target, containerLabel, report);
+                                    enterChildren = false;
+                                    continue;
                                 }
                             }
-
-                            if (callsProp != null && callsProp.isArray)
+                            finally
                             {
-                                AuditUnityEventCalls(callsProp, compType.Name, propPath, ref target, containerLabel, report);
-                                enterChildren = false;
-                                continue;
+                                callsProp?.Dispose();
                             }
 
                             continue;
@@ -363,29 +380,36 @@ namespace UnityLeanMcp
             AuditReport report)
         {
             SerializedProperty objectArgProp = null;
-            if (argumentsProp != null)
+            try
             {
-                objectArgProp = argumentsProp.FindPropertyRelative("m_ObjectArgument");
-            }
-            if (objectArgProp == null)
-            {
-                objectArgProp = callElement.FindPropertyRelative("m_Arguments.m_ObjectArgument");
-            }
-            if (objectArgProp == null)
-            {
-                return;
-            }
+                if (argumentsProp != null)
+                {
+                    objectArgProp = argumentsProp.FindPropertyRelative("m_ObjectArgument");
+                }
+                if (objectArgProp == null)
+                {
+                    objectArgProp = callElement.FindPropertyRelative("m_Arguments.m_ObjectArgument");
+                }
+                if (objectArgProp == null)
+                {
+                    return;
+                }
 
-            UnityEngine.Object objArg = null;
-            int objArgInstanceId = 0;
-            try { objArg = objectArgProp.objectReferenceValue; } catch { }
-            try { objArgInstanceId = objectArgProp.objectReferenceInstanceIDValue; } catch { }
+                UnityEngine.Object objArg = null;
+                int objArgInstanceId = 0;
+                try { objArg = objectArgProp.objectReferenceValue; } catch { }
+                try { objArgInstanceId = objectArgProp.objectReferenceInstanceIDValue; } catch { }
 
-            if (objArg == null && objArgInstanceId != 0)
+                if (objArg == null && objArgInstanceId != 0)
+                {
+                    string methodDetail = !string.IsNullOrEmpty(methodName) ? $" (method: \"{methodName}\")" : "";
+                    report.TryAddBrokenUnityEvent(
+                        FormattableString.Invariant($"  • {target.GetName()} (path: \"{target.GetPath()}\", {containerLabel}): {compTypeName}.{eventPropertyPath}[{callIndex}] has missing object argument (instanceID: {objArgInstanceId}){methodDetail}"));
+                }
+            }
+            finally
             {
-                string methodDetail = !string.IsNullOrEmpty(methodName) ? $" (method: \"{methodName}\")" : "";
-                report.TryAddBrokenUnityEvent(
-                    FormattableString.Invariant($"  • {target.GetName()} (path: \"{target.GetPath()}\", {containerLabel}): {compTypeName}.{eventPropertyPath}[{callIndex}] has missing object argument (instanceID: {objArgInstanceId}){methodDetail}"));
+                objectArgProp?.Dispose();
             }
         }
 
@@ -403,10 +427,12 @@ namespace UnityLeanMcp
             string objectArgTypeName = null;
             if (argumentsProp != null)
             {
-                var typeNameProp = argumentsProp.FindPropertyRelative("m_ObjectArgumentAssemblyTypeName");
-                if (typeNameProp != null)
+                using (var typeNameProp = argumentsProp.FindPropertyRelative("m_ObjectArgumentAssemblyTypeName"))
                 {
-                    objectArgTypeName = typeNameProp.stringValue;
+                    if (typeNameProp != null)
+                    {
+                        objectArgTypeName = typeNameProp.stringValue;
+                    }
                 }
             }
 

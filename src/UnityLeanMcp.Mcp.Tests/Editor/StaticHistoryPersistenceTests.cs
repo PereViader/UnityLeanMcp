@@ -78,7 +78,7 @@ public sealed class StaticHistoryPersistenceTests
         {
             File.WriteAllText(sourcePath, "source content");
 
-            UnityLeanMcpStaticHistoryWriter.MoveWithOverwrite(sourcePath, destPath);
+            AtomicFileWriter.MoveWithOverwrite(sourcePath, destPath);
 
             Assert.False(File.Exists(sourcePath));
             Assert.True(File.Exists(destPath));
@@ -102,7 +102,7 @@ public sealed class StaticHistoryPersistenceTests
             File.WriteAllText(destPath, "old dest content");
             File.WriteAllText(sourcePath, "new source content");
 
-            UnityLeanMcpStaticHistoryWriter.MoveWithOverwrite(sourcePath, destPath);
+            AtomicFileWriter.MoveWithOverwrite(sourcePath, destPath);
 
             Assert.False(File.Exists(sourcePath));
             Assert.True(File.Exists(destPath));

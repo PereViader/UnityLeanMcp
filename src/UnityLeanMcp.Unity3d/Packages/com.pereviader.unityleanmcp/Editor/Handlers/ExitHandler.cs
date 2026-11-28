@@ -9,6 +9,7 @@ namespace UnityLeanMcp
         public CommandExecutionTarget ExecutionTarget => CommandExecutionTarget.MainThread;
         public bool IsMutating => false;
         public bool RequiresCompilationSettled => false;
+        public bool IsExitCommand => true;
 
         private static void ExitUnity()
         {

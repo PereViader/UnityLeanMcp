@@ -155,11 +155,11 @@ namespace UnityLeanMcp
                         if (candidate.IsValid)
                         {
                             s_LogEntriesApi = candidate;
+                            s_LogEntriesApiResolved = true;
                         }
                     }
                 }
 
-                s_LogEntriesApiResolved = true;
                 return s_LogEntriesApi;
             }
         }

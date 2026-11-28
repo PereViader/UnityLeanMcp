@@ -20,11 +20,12 @@ public class UnityTools
     public UnityTools(
         IUnityClient client,
         IUnityPathResolver pathResolver,
-        IDiagnosticFormatter? diagnosticFormatter = null)
+        IDiagnosticFormatter? diagnosticFormatter = null,
+        UnityToolOutputFormatter? formatter = null)
     {
         _client = client;
         _pathResolver = pathResolver;
-        _formatter = new UnityToolOutputFormatter(diagnosticFormatter);
+        _formatter = formatter ?? new UnityToolOutputFormatter(diagnosticFormatter);
     }
 
     private static CallToolResult Result(string text, bool isError = false) => new()

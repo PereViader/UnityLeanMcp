@@ -40,7 +40,7 @@ public class TieredAutowaitingTests
         string? expectedKind,
         string? expectedOpId)
     {
-        var (isBusy, isCompilation, kind, opId) = UnityClient.ParseBusyResponse(input);
+        var (isBusy, isCompilation, kind, opId) = ProtocolCodec.ParseBusyResponse(input);
         Assert.Equal(expectedIsBusy, isBusy);
         Assert.Equal(expectedIsCompilation, isCompilation);
         Assert.Equal(expectedKind, kind);

@@ -56,11 +56,12 @@ internal static class InspectHelpCatalog
 
     internal const string UsageFooter =
         "Usage in unity_eval:\n" +
-        "• Pre-imported namespaces: `System`, `System.Collections.Generic`, `System.Linq`, `UnityEngine`, `UnityEditor`, and `UnityLeanMcp`. Add explicit `using` directives for other namespaces, and qualify or alias ambiguous names like `UnityEngine.Object` / `UnityEngine.Random`.\n" +
+        "• Pre-imported namespaces: `System`, `System.Collections.Generic`, `System.Linq`, `UnityEngine`, `UnityEditor`, and `UnityLeanMcp`. Add explicit `using` directives for other namespaces (e.g., `using UnityEngine.UIElements;` for `UIDocument`/`VisualElement` overloads, `using System.Threading;` for `CancellationToken` overloads), and qualify or alias ambiguous names like `UnityEngine.Object` / `UnityEngine.Random`.\n" +
         "• Return values with `return Inspect.<Method>(...);` (e.g., `return Inspect.Hierarchy(maxDepth: 3);`).\n" +
+        "• Console severity flags: `ConsoleSeverity` values are `None`, `Log`, `Warning`, `Error`, `All` (e.g., `Inspect.Console(ConsoleSeverity.Error | ConsoleSeverity.Warning)`).\n" +
         "• Visual capture guide: `await Inspect.CaptureGameView()` = player view (cameras + ScreenSpaceOverlay Canvas + UIDocument); `Inspect.CaptureCamera()` = single Camera; `Inspect.CaptureSceneView()` = Editor SceneView; `Inspect.CaptureTarget(go)` = auto-framed scene/Prefab Stage GameObject or uninstantiated prefab asset (rendered in a temporary preview scene) from its front (or pass `viewDirection`, e.g. `Vector3.up`, for custom world angles).\n" +
         "• Integrity audit guide: `Inspect.Audit(...)` checks missing scripts, broken `ObjectReference` fields, broken `UnityEvent` listeners, error shaders, and scene hygiene (duplicate `AudioListener`/`EventSystem`, missing `MainCamera` tag). Accepts `null` (active Prefab Stage + loaded scenes), a `GameObject` root, a loaded scene name/path, a prefab asset path, or a folder path (bounded by `maxPrefabs = 200`, `maxIssuesPerCategory = 100`, cooperative cancellation, and periodic unused-asset cleanup). Note: `Inspect.Audit` is a costly operation—always run it on the smallest appropriate subset (a specific `GameObject`, prefab path, or narrow subfolder).\n" +
-        "• Defaults: DefaultMaxDepth = 32, DefaultMaxItems = 100, DefaultMaxOutputCharacters = 65536 (64 KiB).";
+        "• Defaults: DefaultMaxDepth = 32, DefaultMaxItems = 100, DefaultMaxOutputCharacters = 65536 (64 KiB), DefaultAuditMaxPrefabs = 200, DefaultAuditMaxIssuesPerCategory = 100.";
 
     internal const string FullHelpText = SignatureReference + "\n\n" + UsageFooter;
 }
