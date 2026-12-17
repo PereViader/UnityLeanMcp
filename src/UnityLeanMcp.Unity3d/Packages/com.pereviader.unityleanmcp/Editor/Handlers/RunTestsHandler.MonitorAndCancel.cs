@@ -448,6 +448,46 @@ namespace UnityLeanMcp
                 s_CancellationSignalRunId = null;
         }
 
+        private static bool s_CleanupDrainRegistered;
+
+        internal static void BeginTestRunnerCleanupDrain()
+        {
+            if (!TryGetTestRunnerActiveState(out bool isActive) || !isActive)
+            {
+                StopTestRunnerCleanupDrain();
+                return;
+            }
+
+            EditorWakeUpScheduler.SetTestRunnerCleanupDraining(true);
+            if (!s_CleanupDrainRegistered)
+            {
+                EditorApplication.update -= ObserveTestRunnerCleanupDrain;
+                EditorApplication.update += ObserveTestRunnerCleanupDrain;
+                s_CleanupDrainRegistered = true;
+            }
+        }
+
+        private static void ObserveTestRunnerCleanupDrain()
+        {
+            if (TryGetTestRunnerActiveState(out bool isActive) && isActive)
+            {
+                return;
+            }
+
+            StopTestRunnerCleanupDrain();
+        }
+
+        internal static void StopTestRunnerCleanupDrain()
+        {
+            if (s_CleanupDrainRegistered)
+            {
+                EditorApplication.update -= ObserveTestRunnerCleanupDrain;
+                s_CleanupDrainRegistered = false;
+            }
+
+            EditorWakeUpScheduler.SetTestRunnerCleanupDraining(false);
+        }
+
         internal static bool DeleteRunningStateIfOwned(string runId)
         {
             if (string.IsNullOrEmpty(runId))

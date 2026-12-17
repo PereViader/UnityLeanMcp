@@ -23,14 +23,12 @@ namespace UnityLeanMcp
             }
         }
 
+        internal static bool HasPendingWork => !s_Queue.IsEmpty;
+
         public static void Enqueue(Action action)
         {
             s_Queue.Enqueue(action);
-            try
-            {
-                EditorApplication.QueuePlayerLoopUpdate();
-            }
-            catch { }
+            EditorWakeUpScheduler.NotifyActivityChanged(forceImmediateTick: true);
         }
 
         public static void Clear()
@@ -38,6 +36,7 @@ namespace UnityLeanMcp
             while (s_Queue.TryDequeue(out _))
             {
             }
+            EditorWakeUpScheduler.NotifyActivityChanged();
         }
 
         public static void Update()
@@ -57,11 +56,7 @@ namespace UnityLeanMcp
             }
             if (any)
             {
-                try
-                {
-                    EditorApplication.QueuePlayerLoopUpdate();
-                }
-                catch { }
+                EditorWakeUpScheduler.NotifyActivityChanged();
             }
         }
     }
