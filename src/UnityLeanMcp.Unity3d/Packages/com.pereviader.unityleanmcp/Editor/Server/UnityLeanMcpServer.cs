@@ -79,6 +79,7 @@ namespace UnityLeanMcp
                 RoslynCompilerHelper.EnsureInitialized();
                 CommandHandlerRegistry.EnsureDefaultHandlers();
                 UnityCommandGate.InitializeMainThread();
+                EditorWakeUpScheduler.EnsureInitialized();
 
                 s_PreferredPort = PortFileStore.LoadPreferredPort();
 
@@ -143,12 +144,14 @@ namespace UnityLeanMcp
             }
             UnityLeanMcpCompilationTracker.WriteActiveErrorsToFile();
             RunTestsHandler.MarkTransportInterruption(OperationStatus.Reloading);
+            EditorWakeUpScheduler.Shutdown();
             StopServer();
         }
 
         private static void OnEditorQuitting()
         {
             PlayModeStateTracker.UnsubscribeAndReset();
+            EditorWakeUpScheduler.Shutdown();
             StopServer();
         }
 
@@ -475,6 +478,7 @@ namespace UnityLeanMcp
                     return;
                 }
 
+                client.NoDelay = true;
                 client.ReceiveTimeout = 5000;
                 client.SendTimeout = 5000;
                 using NetworkStream stream = client.GetStream();

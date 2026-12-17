@@ -49,7 +49,11 @@ namespace UnityLeanMcp
 
         internal static object SyncLock => s_Lock;
         internal static void AcceptCancellationRequests() => s_AcceptingCancellationRequests = true;
-        internal static void SetSnapshot(ActiveOperationSnapshot snapshot) => s_Snapshot = snapshot;
+        internal static void SetSnapshot(ActiveOperationSnapshot snapshot)
+        {
+            s_Snapshot = snapshot;
+            EditorWakeUpScheduler.NotifyActivityChanged();
+        }
 
         public static void InitializeMainThread() => DomainReloadRecovery.InitializeMainThread();
 
@@ -149,8 +153,10 @@ namespace UnityLeanMcp
                 SessionState.SetString(SessionKey, JsonUtility.ToJson(op));
                 s_Snapshot = op;
                 busyReason = null;
-                return BeginGateResult.Started;
             }
+
+            EditorWakeUpScheduler.NotifyActivityChanged();
+            return BeginGateResult.Started;
         }
 
         public static bool Update(string opId, string status)
@@ -185,6 +191,7 @@ namespace UnityLeanMcp
                     s_Snapshot = null;
                 }
             }
+            EditorWakeUpScheduler.NotifyActivityChanged();
         }
 
         public static void ForceReset()
@@ -196,11 +203,13 @@ namespace UnityLeanMcp
                 PendingResultPublisher.ResetInMemoryAndSession();
                 DomainReloadRecovery.Unsubscribe();
                 RunTestsHandler.StopActiveRunMonitoring(null);
+                RunTestsHandler.StopTestRunnerCleanupDrain();
                 CoverageLifecycleManager.ClearCoverageAttempt();
                 CoverageLifecycleManager.ClearCapturedCoverage();
                 SessionState.EraseString(SessionKey);
                 s_Snapshot = null;
             }
+            EditorWakeUpScheduler.NotifyActivityChanged();
         }
 
         public static bool IsOwnedBy(string opId, string kind)

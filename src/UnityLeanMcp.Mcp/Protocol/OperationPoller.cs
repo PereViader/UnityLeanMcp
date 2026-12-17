@@ -148,12 +148,14 @@ public class OperationPoller : IOperationPoller
         OperationPollingSpec<TResult> spec,
         CancellationToken cancellationToken) where TResult : class, IOperationResult, new()
     {
+        using var resultFileWaiter = new ResultFileWaiter(spec.ResultFilePath);
         try
         {
             int pollIteration = 0;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                resultFileWaiter.ConsumeSignal();
 
                 // 1. Poll tick (e.g. running state progress updates)
                 if (spec.OnPollTick != null)
@@ -251,7 +253,7 @@ public class OperationPoller : IOperationPoller
                 }
 
                 int delay = CalculatePollDelay(spec, pollIteration++);
-                await Task.Delay(delay, cancellationToken);
+                await resultFileWaiter.WaitAsync(delay, cancellationToken);
             }
         }
         catch (OperationCanceledException)
@@ -384,16 +386,6 @@ public class OperationPoller : IOperationPoller
             return spec.PollIntervalMs;
         }
 
-        int adaptiveDelay = pollIteration switch
-        {
-            0 => 10,
-            1 => 25,
-            2 => 50,
-            3 => 100,
-            4 => 250,
-            _ => spec.PollIntervalMs
-        };
-
-        return Math.Min(adaptiveDelay, spec.PollIntervalMs);
+        return AdaptiveBackoff.CalculateDelayMs(pollIteration, spec.PollIntervalMs);
     }
 }

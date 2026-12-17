@@ -18,8 +18,10 @@ namespace UnityLeanMcp
         }
 
         private const string PendingResultKey = "UnityLeanMcp_PendingResult";
-        private static PendingResult s_PendingResult;
+        private static volatile PendingResult s_PendingResult;
         private static long s_LastRetryTicks;
+
+        internal static bool HasAnyPendingResult => s_PendingResult != null;
 
         internal static bool TryRestore(string activeOperationId)
         {

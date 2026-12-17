@@ -33,6 +33,7 @@
     <!-- Server -->
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\AtomicFileWriter.cs" Link="LinkedEditor\Server\AtomicFileWriter.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\DomainReloadRecovery.cs" Link="LinkedEditor\Server\DomainReloadRecovery.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\EditorWakeUpScheduler.cs" Link="LinkedEditor\Server\EditorWakeUpScheduler.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\PendingResultPublisher.cs" Link="LinkedEditor\Server\PendingResultPublisher.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\ServerThreadShutdown.cs" Link="LinkedEditor\Server\ServerThreadShutdown.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Server\UnityCommandGate.cs" Link="LinkedEditor\Server\UnityCommandGate.cs" />
