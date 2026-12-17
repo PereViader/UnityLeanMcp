@@ -59,10 +59,12 @@ public class UnityClient : IUnityClient
         string? kind,
         string? opId,
         IProgress<ProgressNotificationValue>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int initialWaitIteration = 0)
     {
         _logger.LogInformation("Waiting for active operation '{Kind}' (id: {OpId})...", kind, opId);
 
+        int waitIteration = initialWaitIteration;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -73,6 +75,7 @@ public class UnityClient : IUnityClient
                 Message = $"Waiting for active '{kind ?? "operation"}' to complete..."
             });
 
+            int delayMs = AdaptiveBackoff.CalculateDelayMs(waitIteration++, PollIntervalMs);
             string? check = await SendCommandAsync("POLL_REFRESH", 10, cancellationToken);
             if (check != null)
             {
@@ -80,7 +83,7 @@ public class UnityClient : IUnityClient
                     (string.Equals(check, "PLAYMODE", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(check, "BUSY playmode", StringComparison.OrdinalIgnoreCase)))
                 {
-                    await Task.Delay(PollIntervalMs, cancellationToken);
+                    await Task.Delay(delayMs, cancellationToken);
                     continue;
                 }
 
@@ -89,13 +92,13 @@ public class UnityClient : IUnityClient
                 {
                     // External Test Runner and PlayMode transitions have no owned
                     // result to poll; pace admission retries even when polling is idle.
-                    await Task.Delay(PollIntervalMs, cancellationToken);
+                    await Task.Delay(delayMs, cancellationToken);
                     return;
                 }
             }
 
             if (check == null && !_processManager.IsUnityRunning(out _)) return;
-            await Task.Delay(PollIntervalMs, cancellationToken);
+            await Task.Delay(delayMs, cancellationToken);
         }
     }
 
@@ -576,6 +579,7 @@ public class UnityClient : IUnityClient
         string resultFile = resultFilePathFactory(opId);
         string command = commandFactory(opId);
         bool cancellationMayBeNeeded = false;
+        int busyWaitIteration = 0;
         try
         {
             while (true)
@@ -673,10 +677,11 @@ public class UnityClient : IUnityClient
                             return failure;
                         }
 
+                        busyWaitIteration = 0;
                         continue;
                     }
 
-                    await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, progress, cancellationToken);
+                    await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, progress, cancellationToken, busyWaitIteration++);
                     continue;
                 }
 
@@ -748,6 +753,7 @@ public class UnityClient : IUnityClient
         string json = JsonSerializer.Serialize(args, s_RunArgsJsonOptions);
         string escapedJson = ProtocolCodec.EscapeLine(json);
 
+        int busyWaitIteration = 0;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -773,7 +779,7 @@ public class UnityClient : IUnityClient
             var busyInfo = ProtocolCodec.ParseBusyResponse(response);
             if (busyInfo.isBusy)
             {
-                await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, progress, cancellationToken);
+                await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, progress, cancellationToken, busyWaitIteration++);
 
                 continue;
             }

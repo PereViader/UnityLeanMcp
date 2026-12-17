@@ -45,7 +45,7 @@ public class UnitySocketTransport : IUnitySocketTransport
 
         try
         {
-            using var client = new TcpClient();
+            using var client = new TcpClient { NoDelay = true };
             await client.ConnectAsync(IPAddress.Loopback, port, cts.Token);
 
             using var stream = client.GetStream();
