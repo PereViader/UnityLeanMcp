@@ -1,5 +1,4 @@
 using System.IO;
-using UnityEditor;
 using UnityEngine;
 
 namespace UnityLeanMcp
@@ -11,18 +10,14 @@ namespace UnityLeanMcp
         public bool RequiresCompilationSettled => false;
         public bool IsExitCommand => true;
 
-        private static void ExitUnity()
-        {
-            UnityLeanMcpServer.StopServer();
-            EditorApplication.Exit(0);
-        }
-
         public void Handle(string payload, StreamWriter writer)
         {
             writer.WriteLine("EXITING");
             writer.Flush();
             Debug.Log("UnityLeanMcp: Shutdown requested via socket. Exiting immediately.");
-            ExitUnity();
+            // UnityLeanMcpServer invokes EditorApplication.Exit(0) immediately after
+            // signaling the requesting worker's dispatch completion event.
+            UnityLeanMcpServer.StopServer();
         }
     }
 }

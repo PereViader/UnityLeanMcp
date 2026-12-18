@@ -7,6 +7,7 @@ jobs:
   Test:
     name: Run Integration Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container:
       image: unityci/editor:ubuntu-6000.0.77f1-base-3
     steps:
@@ -110,7 +111,7 @@ jobs:
           USE_UNITY_EDITOR_WRAPPER: true
           UNITY_BATCHMODE: true
         run: |
-          dotnet test src/UnityLeanMcp.Mcp.Tests/UnityLeanMcp.Mcp.Tests.csproj
+          dotnet test src/UnityLeanMcp.Mcp.Tests/UnityLeanMcp.Mcp.Tests.csproj --logger "console;verbosity=normal" --blame-hang-timeout 5m --blame-hang-dump-type none
 
       - name: Return Unity License
         if: always() && steps.activate_unity.outcome == 'success'

@@ -6,7 +6,7 @@ using Xunit;
 namespace UnityLeanMcp.Mcp.Tests;
 
 [Trait("Category", "Unit")]
-[Collection("EditorStaticState")]
+[Collection("CommandGate")]
 public sealed class EditorWakeUpSchedulerTests : IDisposable
 {
     public EditorWakeUpSchedulerTests()
@@ -25,7 +25,7 @@ public sealed class EditorWakeUpSchedulerTests : IDisposable
         EditorWakeUpScheduler.TickActionOverride = null!;
         EditorWakeUpScheduler.PulseIntervalMs = EditorWakeUpScheduler.DefaultPulseIntervalMs;
         UnityLeanMcpDispatcher.Clear();
-        UnityCommandGate.SetSnapshot(null!);
+        UnityCommandGate.ForceReset();
         UnityLeanMcpCompilationTracker.IsCompiling = false;
         UnityLeanMcpCompilationTracker.CompilationInProgress = false;
     }

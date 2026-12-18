@@ -170,6 +170,7 @@ namespace UnityLeanMcp
                 listener = _tcpListener;
             }
 
+            EditorWakeUpScheduler.Shutdown();
             UnityLeanMcpDispatcher.Clear();
 
             try
@@ -574,6 +575,15 @@ namespace UnityLeanMcp
                                             try { finishedEvent.Set(); } catch (ObjectDisposedException) { }
                                         }
                                     }
+                                }
+
+                                // EditorApplication.Exit runs Mono domain unload synchronously on the
+                                // main thread and does not return. Call it only after signaling
+                                // finishedEvent so the requesting worker thread is never left blocked
+                                // inside its finally block where Mono cannot abort it.
+                                if (started && handler.IsExitCommand)
+                                {
+                                    EditorApplication.Exit(0);
                                 }
                             });
 
