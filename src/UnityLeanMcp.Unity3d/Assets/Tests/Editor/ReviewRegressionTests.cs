@@ -257,6 +257,62 @@ namespace UnityLeanMcpTests
             }
         }
 
+        [Test]
+        public void RoslynCompilerHelperReusesBaseCompilationAcrossUncachedEvalsAndExecutesDistinctSnippets()
+        {
+            if (!RoslynCompilerHelper.IsSupported)
+            {
+                Assert.Ignore("Roslyn is not supported in this Editor: " + RoslynCompilerHelper.UnsupportedReason);
+            }
+
+            RoslynCompilerHelper.InvalidateCompilationCache();
+            Assert.That(RoslynCompilerHelper.HasCachedBaseCompilation, Is.False);
+
+            string source1 = EvalHandler.BuildSource("return 101;", isVoid: false);
+            string source2 = EvalHandler.BuildSource("return 202;", isVoid: false);
+
+            Assert.That(RoslynCompilerHelper.CompileAndEmit(source1, out byte[] bytes1, out List<string> errors1), Is.True,
+                string.Join("\n", errors1 ?? new List<string>()));
+            Assert.That(RoslynCompilerHelper.HasCachedBaseCompilation, Is.True);
+            Array firstRefs = RoslynCompilerHelper.CachedMetadataReferences;
+            Assert.That(firstRefs, Is.Not.Null);
+
+            // Loading emitted eval assembly bytes must NOT invalidate the cached base compilation
+            Assembly asm1 = Assembly.Load(bytes1);
+            Assert.That(RoslynCompilerHelper.HasCachedBaseCompilation, Is.True);
+            Assert.That(RoslynCompilerHelper.CachedMetadataReferences, Is.SameAs(firstRefs));
+
+            Assert.That(RoslynCompilerHelper.CompileAndEmit(source2, out byte[] bytes2, out List<string> errors2), Is.True,
+                string.Join("\n", errors2 ?? new List<string>()));
+            Assert.That(RoslynCompilerHelper.CachedMetadataReferences, Is.SameAs(firstRefs));
+
+            Assembly asm2 = Assembly.Load(bytes2);
+            Assert.That(asm2, Is.Not.SameAs(asm1));
+
+            var task1 = (System.Threading.Tasks.Task<object>)asm1.GetType("__UnityLeanMcpEvalRunner")
+                .GetMethod("Execute", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { System.Threading.CancellationToken.None });
+            var task2 = (System.Threading.Tasks.Task<object>)asm2.GetType("__UnityLeanMcpEvalRunner")
+                .GetMethod("Execute", BindingFlags.Public | BindingFlags.Static)
+                .Invoke(null, new object[] { System.Threading.CancellationToken.None });
+
+            Assert.That(task1.GetAwaiter().GetResult(), Is.EqualTo(101));
+            Assert.That(task2.GetAwaiter().GetResult(), Is.EqualTo(202));
+
+            // CompilationEpoch change must invalidate the cached base compilation and metadata references
+            int previousEpoch = UnityLeanMcpCompilationTracker.CurrentCompilationEpoch;
+            try
+            {
+                UnityLeanMcpCompilationTracker.IncrementCompilationEpoch();
+                Assert.That(RoslynCompilerHelper.HasCachedBaseCompilation, Is.False);
+                Assert.That(RoslynCompilerHelper.CachedMetadataReferences, Is.Null);
+            }
+            finally
+            {
+                SessionState.SetInt(UnityLeanMcpCompilationTracker.CompilationEpochKey, previousEpoch);
+            }
+        }
+
         [Serializable] public class InstallerDocument { public string keep; public InstallerServers mcpServers; }
         [Serializable] public class InstallerServers { public InstallerServer other; }
         [Serializable] public class InstallerServer { public string command; }
