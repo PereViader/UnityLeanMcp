@@ -91,13 +91,13 @@ In the Unity Editor menu, select:
 **Tools > UnityLeanMcp > Install MCP Configurations**
 
 This automatically creates or updates the configuration files for:
-- **Antigravity**: `.agents/plugins/unity-lean-mcp/mcp_config.json` (absolute `cwd`, gitignored)
+- **Antigravity**: `.agents/plugins/unity-lean-mcp/mcp_config.json` (uses `${PLUGIN_ROOT}/../../..` in `args`, no `cwd`, portable in version control)
 - **VS Code**: `.vscode/mcp.json` (uses `${workspaceFolder}`, portable in version control)
 - **Cursor**: `.cursor/mcp.json` (absolute `cwd`, gitignored)
-- **Claude Code**: `.mcp.json` (uses `${CLAUDE_PROJECT_DIR:-.}`, portable in version control)
+- **Claude Code**: `.mcp.json` (uses `${CLAUDE_PROJECT_DIR:-.}` in `args`, no `cwd`, portable in version control)
 - **Codex**: `.codex/config.toml` (absolute `cwd`, sets `tool_timeout_sec = 1800`, gitignored)
 
-All clients set `cwd` to the package `MCP~` folder and execute `dotnet` with `args: ["UnityLeanMcp.Mcp.dll"]`.
+All clients execute `dotnet` against the package's `MCP~/UnityLeanMcp.Mcp.dll`: Claude Code and Antigravity pass the anchored DLL path directly in `args` (without `cwd`), while VS Code, Cursor, and Codex set `cwd` to `MCP~/` and pass `args: ["UnityLeanMcp.Mcp.dll"]`.
 
 ### Manual MCP Server Configuration
 
@@ -131,7 +131,7 @@ UnityLeanMcp can be configured via command-line options and environment variable
 | **`UNITY_PATH`** (or `UNITY_EDITOR`) | Discovered | Path to a custom Unity Editor executable or its installation directory, overriding automatic Unity Hub and `PATH` detection. |
 | **`UNITY_LEAN_MCP_POLL_INTERVAL_MS`** | `500` | Polling backoff cap in milliseconds for long-running Editor operations. |
 
-When neither `--project` nor `UNITY_LEAN_MCP_PROJECT_ROOT` is provided, UnityLeanMcp resolves the project root by walking parent directories of the current working directory (`cwd`) until finding `Assets` and `ProjectSettings`.
+When neither `--project` nor `UNITY_LEAN_MCP_PROJECT_ROOT` is provided, UnityLeanMcp resolves the project root by walking parent directories of the current working directory (`cwd`), then falling back to walking parent directories of the server binary location (`AppContext.BaseDirectory`), until finding `Assets` and `ProjectSettings`.
 
 Example MCP client configuration with custom environment variables and CLI options:
 

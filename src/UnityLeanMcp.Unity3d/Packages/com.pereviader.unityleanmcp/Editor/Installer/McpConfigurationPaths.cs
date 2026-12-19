@@ -76,7 +76,28 @@ namespace UnityLeanMcp
                 return true;
             }
 
+            if (normalized.Equals(".agents/plugins/unity-lean-mcp/mcp_config.json", StringComparison.OrdinalIgnoreCase) ||
+                normalized.EndsWith("/.agents/plugins/unity-lean-mcp/mcp_config.json", StringComparison.OrdinalIgnoreCase))
+            {
+                variable = "${PLUGIN_ROOT}/../../..";
+                return true;
+            }
+
             return false;
+        }
+
+        public static bool UsesDllPathArgument(string configPath)
+        {
+            if (string.IsNullOrWhiteSpace(configPath))
+            {
+                return false;
+            }
+
+            string normalized = configPath.Replace('\\', '/');
+            return normalized.Equals(".mcp.json", StringComparison.OrdinalIgnoreCase) ||
+                normalized.EndsWith("/.mcp.json", StringComparison.OrdinalIgnoreCase) ||
+                normalized.Equals(".agents/plugins/unity-lean-mcp/mcp_config.json", StringComparison.OrdinalIgnoreCase) ||
+                normalized.EndsWith("/.agents/plugins/unity-lean-mcp/mcp_config.json", StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool TryGetWorkspaceRelativeMcpPath(
