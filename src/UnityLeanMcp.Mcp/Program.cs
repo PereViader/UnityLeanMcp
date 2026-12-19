@@ -47,7 +47,7 @@ if (string.IsNullOrWhiteSpace(projectPath))
 
 if (string.IsNullOrWhiteSpace(projectPath))
 {
-    projectPath = ResolveProjectRoot();
+    projectPath = Program.ResolveProjectRoot();
 }
 
 string resolvedProjectRoot = Path.GetFullPath(projectPath);
@@ -101,26 +101,60 @@ var app = builder.Build();
 await app.RunAsync();
 return 0;
 
-static string ResolveProjectRoot()
+internal partial class Program
 {
-    string current = Directory.GetCurrentDirectory();
-    var dir = new DirectoryInfo(current);
-    while (dir != null)
+    internal static string ResolveProjectRoot(string? currentDirectory = null, string? baseDirectory = null)
     {
-        if (Directory.Exists(Path.Combine(dir.FullName, "Assets")) &&
-            Directory.Exists(Path.Combine(dir.FullName, "ProjectSettings")))
+        string current = string.IsNullOrWhiteSpace(currentDirectory)
+            ? Directory.GetCurrentDirectory()
+            : currentDirectory;
+
+        if (TryFindUnityProjectRoot(current, out string? currentProjectRoot))
         {
-            return dir.FullName;
+            return currentProjectRoot!;
         }
 
-        string candidate = Path.Combine(dir.FullName, "src", "UnityLeanMcp.Unity3d");
-        if (Directory.Exists(Path.Combine(candidate, "Assets")) &&
-            Directory.Exists(Path.Combine(candidate, "ProjectSettings")))
+        string fallbackBase = string.IsNullOrWhiteSpace(baseDirectory)
+            ? AppContext.BaseDirectory
+            : baseDirectory;
+
+        if (TryFindUnityProjectRoot(fallbackBase, out string? baseProjectRoot))
         {
-            return candidate;
+            return baseProjectRoot!;
         }
 
-        dir = dir.Parent;
+        return current;
     }
-    return current;
+
+    private static bool TryFindUnityProjectRoot(string startDirectory, out string? projectRoot)
+    {
+        projectRoot = null;
+        if (string.IsNullOrWhiteSpace(startDirectory))
+        {
+            return false;
+        }
+
+        var dir = new DirectoryInfo(startDirectory);
+        while (dir != null)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, "Assets")) &&
+                Directory.Exists(Path.Combine(dir.FullName, "ProjectSettings")))
+            {
+                projectRoot = dir.FullName;
+                return true;
+            }
+
+            string candidate = Path.Combine(dir.FullName, "src", "UnityLeanMcp.Unity3d");
+            if (Directory.Exists(Path.Combine(candidate, "Assets")) &&
+                Directory.Exists(Path.Combine(candidate, "ProjectSettings")))
+            {
+                projectRoot = candidate;
+                return true;
+            }
+
+            dir = dir.Parent;
+        }
+
+        return false;
+    }
 }

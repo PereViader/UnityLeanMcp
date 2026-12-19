@@ -51,16 +51,27 @@ namespace UnityLeanMcp
                 document[rootKey] = servers;
             }
 
-            string cwd = mcpDir.Replace('\\', '/').TrimEnd('/') + "/";
-            if (McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(repositoryRoot, cwd, configPath, out string relative))
-                cwd = relative;
+            string resolvedMcpDir = mcpDir.Replace('\\', '/').TrimEnd('/') + "/";
+            if (McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(repositoryRoot, resolvedMcpDir, configPath, out string relative))
+                resolvedMcpDir = relative;
 
-            servers["unity-lean-mcp"] = new Dictionary<string, object>
+            if (McpConfigurationPaths.UsesDllPathArgument(configPath))
             {
-                ["command"] = "dotnet",
-                ["args"] = new List<object> { "UnityLeanMcp.Mcp.dll" },
-                ["cwd"] = cwd
-            };
+                servers["unity-lean-mcp"] = new Dictionary<string, object>
+                {
+                    ["command"] = "dotnet",
+                    ["args"] = new List<object> { resolvedMcpDir + "UnityLeanMcp.Mcp.dll" }
+                };
+            }
+            else
+            {
+                servers["unity-lean-mcp"] = new Dictionary<string, object>
+                {
+                    ["command"] = "dotnet",
+                    ["args"] = new List<object> { "UnityLeanMcp.Mcp.dll" },
+                    ["cwd"] = resolvedMcpDir
+                };
+            }
             WriteAtomic(configPath, UnityLeanJson.Serialize(document, prettyPrint: true));
         }
 
