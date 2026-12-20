@@ -256,14 +256,15 @@ namespace UnityLeanMcp
                         if (sp.propertyType == SerializedPropertyType.ObjectReference)
                         {
                             UnityEngine.Object refVal = null;
-                            int instanceId = 0;
+                            bool hasRefId = false;
+                            string refIdLabel = null;
                             try { refVal = sp.objectReferenceValue; } catch { }
-                            try { instanceId = sp.objectReferenceInstanceIDValue; } catch { }
+                            try { hasRefId = TryGetMissingReferenceId(sp, out refIdLabel); } catch { }
 
-                            if (refVal == null && instanceId != 0)
+                            if (refVal == null && hasRefId)
                             {
                                 report.TryAddBrokenReference(
-                                    FormattableString.Invariant($"  • {target.GetName()} (path: \"{target.GetPath()}\", {containerLabel}): {compType.Name}.{propPath} is Missing (instanceID: {instanceId})"));
+                                    FormattableString.Invariant($"  • {target.GetName()} (path: \"{target.GetPath()}\", {containerLabel}): {compType.Name}.{propPath} is Missing (instanceID: {refIdLabel})"));
                             }
                             enterChildren = false;
                             continue;
@@ -305,7 +306,7 @@ namespace UnityLeanMcp
                 {
                     var targetCheck = callElement.FindPropertyRelative("m_Target");
                     var methodCheck = callElement.FindPropertyRelative("m_MethodName");
-                    bool hasTargetRef = targetCheck != null && (targetCheck.objectReferenceValue != null || targetCheck.objectReferenceInstanceIDValue != 0);
+                    bool hasTargetRef = targetCheck != null && (targetCheck.objectReferenceValue != null || TryGetMissingReferenceId(targetCheck, out _));
                     bool hasMethod = methodCheck != null && !string.IsNullOrEmpty(methodCheck.stringValue);
                     if (!hasTargetRef && !hasMethod)
                     {
@@ -318,19 +319,20 @@ namespace UnityLeanMcp
                 var argumentsProp = callElement.FindPropertyRelative("m_Arguments");
 
                 UnityEngine.Object targetObj = null;
-                int targetInstanceId = 0;
+                bool hasTargetId = false;
+                string targetIdLabel = null;
                 if (targetProp != null)
                 {
                     try { targetObj = targetProp.objectReferenceValue; } catch { }
-                    try { targetInstanceId = targetProp.objectReferenceInstanceIDValue; } catch { }
+                    try { hasTargetId = TryGetMissingReferenceId(targetProp, out targetIdLabel); } catch { }
                 }
 
                 string methodName = methodNameProp != null ? (methodNameProp.stringValue ?? string.Empty) : string.Empty;
 
                 if (targetObj == null)
                 {
-                    string reason = targetInstanceId != 0
-                        ? FormattableString.Invariant($"missing target object (instanceID: {targetInstanceId})")
+                    string reason = hasTargetId
+                        ? FormattableString.Invariant($"missing target object (instanceID: {targetIdLabel})")
                         : "null target object";
                     string methodDetail = !string.IsNullOrEmpty(methodName) ? $" (method: \"{methodName}\")" : "";
                     report.TryAddBrokenUnityEvent(
@@ -396,21 +398,39 @@ namespace UnityLeanMcp
                 }
 
                 UnityEngine.Object objArg = null;
-                int objArgInstanceId = 0;
+                bool hasObjArgId = false;
+                string objArgIdLabel = null;
                 try { objArg = objectArgProp.objectReferenceValue; } catch { }
-                try { objArgInstanceId = objectArgProp.objectReferenceInstanceIDValue; } catch { }
+                try { hasObjArgId = TryGetMissingReferenceId(objectArgProp, out objArgIdLabel); } catch { }
 
-                if (objArg == null && objArgInstanceId != 0)
+                if (objArg == null && hasObjArgId)
                 {
                     string methodDetail = !string.IsNullOrEmpty(methodName) ? $" (method: \"{methodName}\")" : "";
                     report.TryAddBrokenUnityEvent(
-                        FormattableString.Invariant($"  • {target.GetName()} (path: \"{target.GetPath()}\", {containerLabel}): {compTypeName}.{eventPropertyPath}[{callIndex}] has missing object argument (instanceID: {objArgInstanceId}){methodDetail}"));
+                        FormattableString.Invariant($"  • {target.GetName()} (path: \"{target.GetPath()}\", {containerLabel}): {compTypeName}.{eventPropertyPath}[{callIndex}] has missing object argument (instanceID: {objArgIdLabel}){methodDetail}"));
                 }
             }
             finally
             {
                 objectArgProp?.Dispose();
             }
+        }
+
+        private static bool TryGetMissingReferenceId(SerializedProperty property, out string idLabel)
+        {
+            idLabel = null;
+            if (property == null) return false;
+#if UNITY_6000_3_OR_NEWER
+            var entityId = property.objectReferenceEntityIdValue;
+            if (entityId.Equals(default)) return false;
+            idLabel = entityId.ToString();
+            return true;
+#else
+            int instanceId = property.objectReferenceInstanceIDValue;
+            if (instanceId == 0) return false;
+            idLabel = FormattableString.Invariant($"{instanceId}");
+            return true;
+#endif
         }
 
         private static bool HasMatchingPersistentListenerMethod(
