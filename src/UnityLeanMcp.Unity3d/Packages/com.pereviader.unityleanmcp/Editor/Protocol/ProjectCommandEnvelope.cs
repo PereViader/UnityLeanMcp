@@ -86,6 +86,14 @@ namespace UnityLeanMcp
                         s_CachedDecodeInfo = cached;
                     }
 
+                    string encodedToken = cached.EncodedToken;
+                    if (tokenLength == encodedToken.Length &&
+                        string.CompareOrdinal(line, Prefix.Length, encodedToken, 0, tokenLength) == 0)
+                    {
+                        command = line.Substring(separator + 1);
+                        return true;
+                    }
+
                     string lastVerified = cached.LastVerifiedToken;
                     if (lastVerified != null &&
                         tokenLength == lastVerified.Length &&
