@@ -242,6 +242,7 @@ namespace UnityLeanMcp
             s_WorkerLogFile = Path.Combine(tempDir, "unity_lean_mcp_worker.log");
             s_TempDir = tempDir;
             s_Initialized = true;
+            ProjectCommandEnvelope.InvalidateCache();
         }
     }
 }
