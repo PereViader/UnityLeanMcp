@@ -234,6 +234,223 @@ public sealed class RoslynCompilerHelperTests
         Assert.Equal(expectedNamespace, actualNamespace);
     }
 
+    [Fact]
+    public void RoslynCompilerHelper_GetOrCreateBaseCompilation_CachesAndReusesAcrossCalls()
+    {
+        UnityLeanMcp.RoslynCompilerHelper.ResetState();
+        int buildRefsCalls = 0;
+        int createBaseCalls = 0;
+
+        object first = UnityLeanMcp.RoslynCompilerHelper.GetOrCreateBaseCompilation(
+            () =>
+            {
+                buildRefsCalls++;
+                return new object[] { new object() };
+            },
+            refsArray =>
+            {
+                createBaseCalls++;
+                return new object();
+            });
+
+        Array? cachedRefs = UnityLeanMcp.RoslynCompilerHelper.CachedMetadataReferences;
+        object second = UnityLeanMcp.RoslynCompilerHelper.GetOrCreateBaseCompilation(
+            () =>
+            {
+                buildRefsCalls++;
+                return new object[] { new object() };
+            },
+            refsArray =>
+            {
+                createBaseCalls++;
+                return new object();
+            });
+
+        Assert.NotNull(first);
+        Assert.Same(first, second);
+        Assert.Same(cachedRefs, UnityLeanMcp.RoslynCompilerHelper.CachedMetadataReferences);
+        Assert.True(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+        Assert.Equal(1, buildRefsCalls);
+        Assert.Equal(1, createBaseCalls);
+    }
+
+    [Fact]
+    public void RoslynCompilerHelper_GetOrCreateBaseCompilation_InvalidatesOnCompilationEpochResetAndManualInvalidation()
+    {
+        UnityLeanMcp.RoslynCompilerHelper.ResetState();
+        int buildRefsCalls = 0;
+        int createBaseCalls = 0;
+
+        object BuildNext() => UnityLeanMcp.RoslynCompilerHelper.GetOrCreateBaseCompilation(
+            () =>
+            {
+                buildRefsCalls++;
+                return new object[] { new object() };
+            },
+            _ =>
+            {
+                createBaseCalls++;
+                return new object();
+            });
+
+        object first = BuildNext();
+        Assert.True(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+
+        // 1. IncrementCompilationEpoch immediately clears and forces rebuild
+        UnityLeanMcp.UnityLeanMcpCompilationTracker.IncrementCompilationEpoch();
+        Assert.False(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+        Assert.Null(UnityLeanMcp.RoslynCompilerHelper.CachedMetadataReferences);
+
+        object second = BuildNext();
+        Assert.NotSame(first, second);
+        Assert.Equal(2, buildRefsCalls);
+        Assert.Equal(2, createBaseCalls);
+
+        // 2. Direct SessionState epoch change also invalidates on next read
+        int nextEpoch = UnityLeanMcp.UnityLeanMcpCompilationTracker.CurrentCompilationEpoch + 5;
+        UnityEditor.SessionState.SetInt(UnityLeanMcp.UnityLeanMcpCompilationTracker.CompilationEpochKey, nextEpoch);
+        object third = BuildNext();
+        Assert.NotSame(second, third);
+        Assert.Equal(3, buildRefsCalls);
+        Assert.Equal(3, createBaseCalls);
+
+        // 3. InvalidateCompilationCache (e.g. AssemblyLoad) clears and forces rebuild
+        UnityLeanMcp.RoslynCompilerHelper.InvalidateCompilationCache();
+        Assert.False(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+        object fourth = BuildNext();
+        Assert.NotSame(third, fourth);
+        Assert.Equal(4, buildRefsCalls);
+        Assert.Equal(4, createBaseCalls);
+
+        // 4. RoslynReflectionHost.ResetState clears compilation cache too
+        UnityLeanMcp.RoslynCompilerHelper.ResetState();
+        Assert.False(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+        Assert.Null(UnityLeanMcp.RoslynCompilerHelper.CachedMetadataReferences);
+    }
+
+    [Fact]
+    public void RoslynCompilerHelper_OnAssemblyLoadedFromDisk_IgnoresAlreadyReferencedPathsAndInvalidatesNewPaths()
+    {
+        UnityLeanMcp.RoslynCompilerHelper.ResetState();
+        string knownPath = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "known_ref.dll"));
+        string newPath = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "new_plugin.dll"));
+
+        var knownPaths = new System.Collections.Generic.HashSet<string>(UnityLeanMcp.RealPathResolver.PathComparer)
+        {
+            knownPath
+        };
+
+        object first = UnityLeanMcp.RoslynCompilerHelper.GetOrCreateBaseCompilation(
+            () => new object[] { new object() },
+            _ => new object(),
+            () => knownPaths);
+
+        Assert.True(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+
+        // Loading a DLL already referenced in the cached base compilation must NOT invalidate
+        UnityLeanMcp.RoslynCompilerHelper.OnAssemblyLoadedFromDisk(knownPath);
+        Assert.True(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+
+        // Loading a brand-new DLL from disk MUST invalidate the cached base compilation
+        UnityLeanMcp.RoslynCompilerHelper.OnAssemblyLoadedFromDisk(newPath);
+        Assert.False(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+        Assert.Null(UnityLeanMcp.RoslynCompilerHelper.CachedMetadataReferences);
+    }
+
+    [Fact]
+    public void RoslynCompilerHelper_GetOrCreateBaseCompilation_DoesNotPublishStaleBuildWhenInvalidatedMidBuild()
+    {
+        UnityLeanMcp.RoslynCompilerHelper.ResetState();
+        int createBaseCalls = 0;
+
+        object first = UnityLeanMcp.RoslynCompilerHelper.GetOrCreateBaseCompilation(
+            () =>
+            {
+                // Simulate concurrent AssemblyLoad invalidation during reference discovery
+                UnityLeanMcp.RoslynCompilerHelper.InvalidateCompilationCache();
+                return new object[] { new object() };
+            },
+            _ =>
+            {
+                createBaseCalls++;
+                return new object();
+            });
+
+        Assert.NotNull(first);
+        Assert.False(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+
+        object second = UnityLeanMcp.RoslynCompilerHelper.GetOrCreateBaseCompilation(
+            () => new object[] { new object() },
+            _ =>
+            {
+                createBaseCalls++;
+                return new object();
+            });
+
+        Assert.NotSame(first, second);
+        Assert.True(UnityLeanMcp.RoslynCompilerHelper.HasCachedBaseCompilation);
+        Assert.Equal(2, createBaseCalls);
+    }
+
+    [Fact]
+    public void RoslynReflectionHost_ShouldInvalidateForLoadedAssembly_FiltersDynamicAndInMemoryAssemblies()
+    {
+        Assert.False(UnityLeanMcp.RoslynReflectionHost.ShouldInvalidateForLoadedAssembly(null!));
+
+        var dynamicAsm = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(
+            new System.Reflection.AssemblyName("TestDynamicAsm_" + Guid.NewGuid().ToString("N")),
+            System.Reflection.Emit.AssemblyBuilderAccess.Run);
+        Assert.False(UnityLeanMcp.RoslynReflectionHost.ShouldInvalidateForLoadedAssembly(dynamicAsm));
+
+        // Disk-backed assembly has a non-empty Location and must trigger invalidation
+        var diskAsm = typeof(RoslynCompilerHelperTests).Assembly;
+        Assert.True(UnityLeanMcp.RoslynReflectionHost.ShouldInvalidateForLoadedAssembly(diskAsm));
+
+        // Roslyn compiler internal dependencies loaded from RoslynDirectory must NOT invalidate the cache
+        string? asmDir = Path.GetDirectoryName(diskAsm.Location);
+        string roslynPrefix = UnityLeanMcp.RoslynReflectionHost.NormalizeDirectoryPrefix(asmDir!)!;
+        Assert.False(UnityLeanMcp.RoslynReflectionHost.ShouldInvalidateForLoadedAssembly(diskAsm, roslynPrefix));
+
+        // Sibling directory with a shared prefix (e.g. ".../Roslyn" vs ".../RoslynExtra") must still invalidate
+        string unrelatedPrefix = UnityLeanMcp.RoslynReflectionHost.NormalizeDirectoryPrefix(
+            Path.Combine(Path.GetTempPath(), "unrelated_roslyn_" + Guid.NewGuid().ToString("N")))!;
+        Assert.True(UnityLeanMcp.RoslynReflectionHost.ShouldInvalidateForLoadedAssembly(diskAsm, unrelatedPrefix));
+    }
+
+    [Fact]
+    public void RoslynCompilerHelper_GetOrCreateMetadataReference_RespectsVerifyFileExistsFlag()
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), "roslyn_ref_verify_" + Guid.NewGuid().ToString("N") + ".dll");
+        string missingFile = Path.Combine(Path.GetTempPath(), "roslyn_ref_missing_" + Guid.NewGuid().ToString("N") + ".dll");
+        File.WriteAllText(tempFile, "v1");
+        try
+        {
+            UnityLeanMcp.RoslynCompilerHelper.ResetState();
+
+            Assert.Null(UnityLeanMcp.RoslynCompilerHelper.GetOrCreateMetadataReference(missingFile, _ => new object(), verifyFileExists: true));
+
+            int calls = 0;
+            object? first = UnityLeanMcp.RoslynCompilerHelper.GetOrCreateMetadataReference(tempFile, _ =>
+            {
+                calls++;
+                return new object();
+            }, verifyFileExists: false);
+            object? second = UnityLeanMcp.RoslynCompilerHelper.GetOrCreateMetadataReference(tempFile, _ =>
+            {
+                calls++;
+                return new object();
+            }, verifyFileExists: false);
+
+            Assert.NotNull(first);
+            Assert.Same(first, second);
+            Assert.Equal(1, calls);
+        }
+        finally
+        {
+            try { File.Delete(tempFile); } catch { }
+        }
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         int count = 0;

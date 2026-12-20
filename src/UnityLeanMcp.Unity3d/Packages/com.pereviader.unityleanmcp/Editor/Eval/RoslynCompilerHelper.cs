@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Threading;
 
 namespace UnityLeanMcp
 {
@@ -44,7 +45,78 @@ namespace UnityLeanMcp
 
     internal static class RoslynCompilerHelper
     {
+        private const string BaseAssemblyName = "__UnityLeanMcpEval";
+
+        private static readonly object s_CompilationCacheLock = new object();
+        private static Array s_CachedMetadataReferences;
+        private static HashSet<string> s_CachedMetadataReferencePaths;
+        private static object s_CachedBaseCompilation;
+        private static int s_CachedCompilationEpoch;
+        private static long s_CachedInvalidationVersion = -1;
+        private static long s_CacheInvalidationVersion;
+
+        [ThreadStatic]
+        private static int s_CompileDepth;
+
+        internal static bool IsCompilingOnCurrentThread => s_CompileDepth > 0;
+
         internal static int CachedMetadataReferenceCount => RoslynReflectionHost.CachedMetadataReferenceCount;
+        internal static bool HasCachedBaseCompilation
+        {
+            get
+            {
+                lock (s_CompilationCacheLock)
+                {
+                    return s_CachedBaseCompilation != null;
+                }
+            }
+        }
+
+        internal static Array CachedMetadataReferences
+        {
+            get
+            {
+                lock (s_CompilationCacheLock)
+                {
+                    return s_CachedMetadataReferences;
+                }
+            }
+        }
+
+        internal static void InvalidateCompilationCache()
+        {
+            Interlocked.Increment(ref s_CacheInvalidationVersion);
+            lock (s_CompilationCacheLock)
+            {
+                s_CachedMetadataReferences = null;
+                s_CachedMetadataReferencePaths = null;
+                s_CachedBaseCompilation = null;
+                s_CachedInvalidationVersion = -1;
+            }
+        }
+
+        internal static void OnAssemblyLoadedFromDisk(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                return;
+            }
+
+            lock (s_CompilationCacheLock)
+            {
+                if (s_CachedMetadataReferencePaths != null &&
+                    s_CachedMetadataReferencePaths.Contains(fullPath))
+                {
+                    return;
+                }
+
+                Interlocked.Increment(ref s_CacheInvalidationVersion);
+                s_CachedMetadataReferences = null;
+                s_CachedMetadataReferencePaths = null;
+                s_CachedBaseCompilation = null;
+                s_CachedInvalidationVersion = -1;
+            }
+        }
 
         public static RoslynSupportStatus GetSupportStatus() => RoslynReflectionHost.GetSupportStatus();
         public static bool IsSupported => GetSupportStatus().IsSupported;
@@ -53,8 +125,8 @@ namespace UnityLeanMcp
         internal static void EnsureInitialized() => RoslynReflectionHost.EnsureInitialized();
         internal static void ResetState() => RoslynReflectionHost.ResetState();
         internal static string[] GetCandidateDirectories(string dataPath) => RoslynReflectionHost.GetCandidateDirectories(dataPath);
-        internal static object GetOrCreateMetadataReference(string fullPath, Func<string, object> factory) =>
-            RoslynReflectionHost.GetOrCreateMetadataReference(fullPath, factory);
+        internal static object GetOrCreateMetadataReference(string fullPath, Func<string, object> factory, bool verifyFileExists = true) =>
+            RoslynReflectionHost.GetOrCreateMetadataReference(fullPath, factory, verifyFileExists);
 
         public static bool ExtractUsingDirectives(string sourceCode, out List<string> usings, out string methodBody) =>
             RoslynSyntaxInspector.ExtractUsingDirectives(sourceCode, out usings, out methodBody);
@@ -73,6 +145,7 @@ namespace UnityLeanMcp
                 return false;
             }
 
+            s_CompileDepth++;
             try
             {
                 object syntaxTree = RoslynSyntaxInspector.ParseSyntaxTree(sourceCode);
@@ -82,15 +155,13 @@ namespace UnityLeanMcp
                     return false;
                 }
 
-                var syntaxTreeArray = Array.CreateInstance(
-                    RoslynReflectionHost.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.SyntaxTree"), 1);
+                var syntaxTreeArray = Array.CreateInstance(RoslynReflectionHost.SyntaxTreeBaseType, 1);
                 syntaxTreeArray.SetValue(syntaxTree, 0);
 
-                Array metadataReferenceArray = BuildMetadataReferenceArray();
-                string assemblyName = "__UnityLeanMcpEval_" + Guid.NewGuid().ToString("N");
-                var compilation = RoslynReflectionHost.CreateCompilationMethod.Invoke(
-                    null,
-                    new object[] { assemblyName, syntaxTreeArray, metadataReferenceArray, RoslynReflectionHost.CompilationOptions });
+                object baseCompilation = GetOrCreateBaseCompilation();
+                var compilation = RoslynReflectionHost.AddSyntaxTreesMethod.Invoke(
+                    baseCompilation,
+                    new object[] { syntaxTreeArray });
 
                 using (var ms = new MemoryStream())
                 {
@@ -137,24 +208,89 @@ namespace UnityLeanMcp
                 errors.Add("Roslyn compilation error: " + ex.Message);
                 return false;
             }
+            finally
+            {
+                s_CompileDepth--;
+            }
         }
 
-        private static Array BuildMetadataReferenceArray()
+        private static object GetOrCreateBaseCompilation()
+        {
+            HashSet<string> builtPaths = null;
+            return GetOrCreateBaseCompilation(
+                () => BuildMetadataReferenceArray(out builtPaths),
+                CreateBaseCompilation,
+                () => builtPaths);
+        }
+
+        internal static object GetOrCreateBaseCompilation(
+            Func<Array> buildReferences,
+            Func<Array, object> createBaseCompilation,
+            Func<HashSet<string>> getReferencePaths = null)
+        {
+            int currentEpoch = UnityLeanMcpCompilationTracker.CurrentCompilationEpoch;
+            long currentVersion = Interlocked.Read(ref s_CacheInvalidationVersion);
+
+            lock (s_CompilationCacheLock)
+            {
+                if (s_CachedBaseCompilation != null &&
+                    s_CachedMetadataReferences != null &&
+                    s_CachedCompilationEpoch == currentEpoch &&
+                    s_CachedInvalidationVersion == currentVersion)
+                {
+                    return s_CachedBaseCompilation;
+                }
+            }
+
+            Array references = buildReferences();
+            object baseCompilation = createBaseCompilation(references);
+            HashSet<string> referencePaths = getReferencePaths != null ? getReferencePaths() : null;
+
+            if (references != null && baseCompilation != null)
+            {
+                lock (s_CompilationCacheLock)
+                {
+                    if (Interlocked.Read(ref s_CacheInvalidationVersion) == currentVersion &&
+                        UnityLeanMcpCompilationTracker.CurrentCompilationEpoch == currentEpoch)
+                    {
+                        s_CachedMetadataReferences = references;
+                        s_CachedMetadataReferencePaths = referencePaths;
+                        s_CachedBaseCompilation = baseCompilation;
+                        s_CachedCompilationEpoch = currentEpoch;
+                        s_CachedInvalidationVersion = currentVersion;
+                    }
+                }
+            }
+
+            return baseCompilation;
+        }
+
+        private static object CreateBaseCompilation(Array metadataReferenceArray)
+        {
+            Array emptySyntaxTrees = Array.CreateInstance(RoslynReflectionHost.SyntaxTreeBaseType, 0);
+            return RoslynReflectionHost.CreateCompilationMethod.Invoke(
+                null,
+                new object[] { BaseAssemblyName, emptySyntaxTrees, metadataReferenceArray, RoslynReflectionHost.CompilationOptions });
+        }
+
+        private static Array BuildMetadataReferenceArray(out HashSet<string> addedPaths)
         {
             var refList = new List<object>();
-            var addedPaths = new HashSet<string>(RealPathResolver.PathComparer);
+            addedPaths = new HashSet<string>(RealPathResolver.PathComparer);
+            var localAddedPaths = addedPaths;
 
             void AddPath(string path)
             {
                 if (string.IsNullOrEmpty(path)) return;
                 string fullPath = Path.IsPathRooted(path) ? path : Path.GetFullPath(path);
-                if (!File.Exists(fullPath) || !addedPaths.Add(fullPath)) return;
+                if (!localAddedPaths.Add(fullPath) || !File.Exists(fullPath)) return;
 
                 try
                 {
                     object mref = GetOrCreateMetadataReference(
                         fullPath,
-                        p => RoslynReflectionHost.InvokeCreateFromFile(RoslynReflectionHost.CreateFromFileMethod, p));
+                        p => RoslynReflectionHost.InvokeCreateFromFile(RoslynReflectionHost.CreateFromFileMethod, p),
+                        verifyFileExists: false);
                     if (mref != null)
                     {
                         refList.Add(mref);

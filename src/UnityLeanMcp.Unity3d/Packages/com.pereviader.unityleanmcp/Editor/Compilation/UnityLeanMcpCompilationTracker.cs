@@ -22,10 +22,13 @@ namespace UnityLeanMcp
         internal const string AssemblyDiagnosticsKey = "UnityLeanMcp_AssemblyDiagnostics";
         internal const string CompilationEpochKey = "UnityLeanMcp_CompilationEpoch";
 
+        internal static int CurrentCompilationEpoch => SessionState.GetInt(CompilationEpochKey, 0);
+
         internal static int IncrementCompilationEpoch()
         {
             int epoch = SessionState.GetInt(CompilationEpochKey, 0) + 1;
             SessionState.SetInt(CompilationEpochKey, epoch);
+            RoslynCompilerHelper.InvalidateCompilationCache();
             return epoch;
         }
 

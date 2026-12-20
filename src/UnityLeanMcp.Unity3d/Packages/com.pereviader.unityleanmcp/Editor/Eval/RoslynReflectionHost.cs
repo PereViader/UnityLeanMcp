@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Threading;
@@ -16,10 +17,12 @@ namespace UnityLeanMcp
 
             public Assembly CodeAnalysisAssembly;
             public Assembly CSharpAssembly;
+            public string RoslynDirectory;
 
             public MethodInfo ParseTextMethod;
             public MethodInfo CreateFromFileMethod;
             public MethodInfo CreateCompilationMethod;
+            public MethodInfo AddSyntaxTreesMethod;
             public MethodInfo EmitMethod;
             public MethodInfo GetRootMethod;
             public MethodInfo DescendantNodesMethod;
@@ -27,6 +30,7 @@ namespace UnityLeanMcp
             public Type CompilationType;
             public Type CompilationOptionsType;
             public Type SyntaxTreeType;
+            public Type SyntaxTreeBaseType;
             public Type MetadataReferenceType;
             public object CompilationOptions;
         }
@@ -54,14 +58,17 @@ namespace UnityLeanMcp
         internal static int CachedMetadataReferenceCount => s_MetadataReferenceCache.Count;
 
         internal static Assembly CodeAnalysisAssembly { get; private set; }
+        internal static string RoslynDirectory { get; private set; }
         internal static MethodInfo ParseTextMethod { get; private set; }
         internal static MethodInfo CreateFromFileMethod { get; private set; }
         internal static MethodInfo CreateCompilationMethod { get; private set; }
+        internal static MethodInfo AddSyntaxTreesMethod { get; private set; }
         internal static MethodInfo EmitMethod { get; private set; }
         internal static MethodInfo GetRootMethod { get; private set; }
         internal static MethodInfo DescendantNodesMethod { get; private set; }
         internal static Type CompilationType { get; private set; }
         internal static Type SyntaxTreeType { get; private set; }
+        internal static Type SyntaxTreeBaseType { get; private set; }
         internal static Type MetadataReferenceType { get; private set; }
         internal static object CompilationOptions { get; private set; }
 
@@ -91,14 +98,17 @@ namespace UnityLeanMcp
                 }
 
                 CodeAnalysisAssembly = state.CodeAnalysisAssembly;
+                RoslynDirectory = state.RoslynDirectory;
                 ParseTextMethod = state.ParseTextMethod;
                 CreateFromFileMethod = state.CreateFromFileMethod;
                 CreateCompilationMethod = state.CreateCompilationMethod;
+                AddSyntaxTreesMethod = state.AddSyntaxTreesMethod;
                 EmitMethod = state.EmitMethod;
                 GetRootMethod = state.GetRootMethod;
                 DescendantNodesMethod = state.DescendantNodesMethod;
                 CompilationType = state.CompilationType;
                 SyntaxTreeType = state.SyntaxTreeType;
+                SyntaxTreeBaseType = state.SyntaxTreeBaseType;
                 MetadataReferenceType = state.MetadataReferenceType;
                 CompilationOptions = state.CompilationOptions;
                 s_IsSupported = true;
@@ -107,6 +117,8 @@ namespace UnityLeanMcp
 #pragma warning disable CS8622
                 AppDomain.CurrentDomain.AssemblyResolve -= OnAssemblyResolve;
                 AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
+                AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
+                AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
 #pragma warning restore CS8622
 
                 Volatile.Write(ref s_Initialized, true);
@@ -119,20 +131,25 @@ namespace UnityLeanMcp
             {
 #pragma warning disable CS8622
                 AppDomain.CurrentDomain.AssemblyResolve -= OnAssemblyResolve;
+                AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
 #pragma warning restore CS8622
                 s_MetadataReferenceCache.Clear();
+                RoslynCompilerHelper.InvalidateCompilationCache();
                 s_Initialized = false;
                 s_IsSupported = false;
                 s_UnsupportedReason = "";
                 CodeAnalysisAssembly = null;
+                RoslynDirectory = null;
                 ParseTextMethod = null;
                 CreateFromFileMethod = null;
                 CreateCompilationMethod = null;
+                AddSyntaxTreesMethod = null;
                 EmitMethod = null;
                 GetRootMethod = null;
                 DescendantNodesMethod = null;
                 CompilationType = null;
                 SyntaxTreeType = null;
+                SyntaxTreeBaseType = null;
                 MetadataReferenceType = null;
                 CompilationOptions = null;
             }
@@ -189,9 +206,14 @@ namespace UnityLeanMcp
             return method.Invoke(null, args);
         }
 
-        internal static object GetOrCreateMetadataReference(string fullPath, Func<string, object> factory)
+        internal static object GetOrCreateMetadataReference(string fullPath, Func<string, object> factory, bool verifyFileExists = true)
         {
-            if (string.IsNullOrEmpty(fullPath) || !File.Exists(fullPath))
+            if (string.IsNullOrEmpty(fullPath))
+            {
+                return null;
+            }
+
+            if (verifyFileExists && !File.Exists(fullPath))
             {
                 return null;
             }
@@ -250,6 +272,8 @@ namespace UnityLeanMcp
                     return state;
                 }
 
+                state.RoslynDirectory = NormalizeDirectoryPrefix(roslynDir);
+
                 LoadOptionalDependency(roslynDir, "System.Collections.Immutable.dll");
                 LoadOptionalDependency(roslynDir, "System.Reflection.Metadata.dll");
 
@@ -263,12 +287,13 @@ namespace UnityLeanMcp
                 }
 
                 state.SyntaxTreeType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree");
+                state.SyntaxTreeBaseType = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.SyntaxTree");
                 state.CompilationType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilation");
                 state.CompilationOptionsType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions");
                 state.MetadataReferenceType = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.MetadataReference");
                 var outputKindEnum = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.OutputKind");
 
-                if (state.SyntaxTreeType == null || state.CompilationType == null || state.CompilationOptionsType == null || state.MetadataReferenceType == null || outputKindEnum == null)
+                if (state.SyntaxTreeType == null || state.SyntaxTreeBaseType == null || state.CompilationType == null || state.CompilationOptionsType == null || state.MetadataReferenceType == null || outputKindEnum == null)
                 {
                     state.UnsupportedReason = "Failed to resolve required Roslyn reflection types.";
                     return state;
@@ -278,9 +303,10 @@ namespace UnityLeanMcp
                 state.CreateFromFileMethod = FindCreateFromFileMethod(state.MetadataReferenceType);
                 state.CompilationOptions = CreateCompilationOptions(state.CompilationOptionsType, outputKindEnum);
                 state.CreateCompilationMethod = FindCreateCompilationMethod(state.CompilationType, state.CompilationOptionsType);
+                state.AddSyntaxTreesMethod = FindAddSyntaxTreesMethod(state.CompilationType, state.SyntaxTreeBaseType);
                 state.EmitMethod = FindEmitMethod(state.CompilationType);
 
-                if (state.ParseTextMethod == null || state.CreateFromFileMethod == null || state.CompilationOptions == null || state.CreateCompilationMethod == null || state.EmitMethod == null)
+                if (state.ParseTextMethod == null || state.CreateFromFileMethod == null || state.CompilationOptions == null || state.CreateCompilationMethod == null || state.AddSyntaxTreesMethod == null || state.EmitMethod == null)
                 {
                     state.UnsupportedReason = "Could not bind all required Roslyn methods.";
                     return state;
@@ -404,6 +430,36 @@ namespace UnityLeanMcp
             return null;
         }
 
+        private static MethodInfo FindAddSyntaxTreesMethod(Type compilationType, Type syntaxTreeBaseType)
+        {
+            Type syntaxTreeArrayType = syntaxTreeBaseType.MakeArrayType();
+            Type syntaxTreeEnumerableType = typeof(IEnumerable<>).MakeGenericType(syntaxTreeBaseType);
+
+            MethodInfo fallback = null;
+            foreach (var m in compilationType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (m.Name != "AddSyntaxTrees") continue;
+                var pars = m.GetParameters();
+                if (pars.Length != 1) continue;
+
+                Type paramType = pars[0].ParameterType;
+                if (paramType == syntaxTreeArrayType)
+                {
+                    if (m.DeclaringType == compilationType)
+                    {
+                        return m;
+                    }
+                    fallback = m;
+                }
+                else if (paramType == syntaxTreeEnumerableType && fallback == null)
+                {
+                    fallback = m;
+                }
+            }
+
+            return fallback;
+        }
+
         private static MethodInfo FindEmitMethod(Type compilationType)
         {
             MethodInfo best = null;
@@ -420,6 +476,71 @@ namespace UnityLeanMcp
             }
 
             return best;
+        }
+
+#pragma warning disable CS8622
+        private static void OnAssemblyLoad(object sender, AssemblyLoadEventArgs args)
+#pragma warning restore CS8622
+        {
+            if (RoslynCompilerHelper.IsCompilingOnCurrentThread)
+            {
+                return;
+            }
+
+            if (TryGetInvalidatingAssemblyPath(args?.LoadedAssembly, RoslynDirectory, out string fullPath))
+            {
+                RoslynCompilerHelper.OnAssemblyLoadedFromDisk(fullPath);
+            }
+        }
+
+        internal static bool ShouldInvalidateForLoadedAssembly(Assembly loadedAssembly) =>
+            ShouldInvalidateForLoadedAssembly(loadedAssembly, RoslynDirectory);
+
+        internal static bool ShouldInvalidateForLoadedAssembly(Assembly loadedAssembly, string roslynDirectoryPrefix) =>
+            TryGetInvalidatingAssemblyPath(loadedAssembly, roslynDirectoryPrefix, out _);
+
+        internal static bool TryGetInvalidatingAssemblyPath(Assembly loadedAssembly, string roslynDirectoryPrefix, out string fullPath)
+        {
+            fullPath = null;
+            if (loadedAssembly == null || loadedAssembly.IsDynamic)
+            {
+                return false;
+            }
+
+            try
+            {
+                string location = loadedAssembly.Location;
+                if (string.IsNullOrEmpty(location))
+                {
+                    return false;
+                }
+
+                string normalizedLocation = Path.GetFullPath(location);
+                if (!string.IsNullOrEmpty(roslynDirectoryPrefix) &&
+                    normalizedLocation.StartsWith(roslynDirectoryPrefix, RealPathResolver.PathComparison))
+                {
+                    return false;
+                }
+
+                fullPath = normalizedLocation;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static string NormalizeDirectoryPrefix(string directory)
+        {
+            if (string.IsNullOrEmpty(directory))
+            {
+                return null;
+            }
+
+            return Path.GetFullPath(directory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
         }
 
 #pragma warning disable CS8622
