@@ -48,12 +48,15 @@ public interface IOperationPoller
     Task CancelOperationAsync(string opId, string kind, CancellationToken cancellationToken = default);
 }
 
-public class OperationPoller : IOperationPoller
+public class OperationPoller : IOperationPoller, IDisposable
 {
     private readonly IUnityProcessManager _processManager;
     private readonly IUnityPathResolver _pathResolver;
     private readonly IUnitySocketTransport _socketTransport;
     private readonly ILogger? _logger;
+    private readonly ResultFileWatcherPool _watcherPool = new();
+
+    internal ResultFileWatcherPool WatcherPool => _watcherPool;
 
     private static readonly JsonSerializerOptions s_JsonOptions = new()
     {
@@ -153,9 +156,19 @@ public class OperationPoller : IOperationPoller
         OperationPollingSpec<TResult> spec,
         CancellationToken cancellationToken) where TResult : class, IOperationResult, new()
     {
-        using var resultFileWaiter = new ResultFileWaiter(spec.ResultFilePath);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Fast path: if the correlated terminal result is already on disk
+            // (e.g., an already-completed no-op refresh), consume it without
+            // acquiring a watcher or issuing a poll round-trip.
+            if (TryConsumeTerminalResult(spec, out var immediateResult))
+            {
+                return immediateResult!;
+            }
+
+            using var resultFileWaiter = _watcherPool.CreateWaiter(spec.ResultFilePath);
             int pollIteration = 0;
             while (true)
             {
@@ -174,6 +187,26 @@ public class OperationPoller : IOperationPoller
                     return result!;
                 }
 
+                // 2b. On iteration 0, when the shared watcher is active, wait briefly
+                // before issuing the first POLL_* so fast (<10ms) operations complete
+                // with zero socket poll round-trips.
+                if (pollIteration == 0 && resultFileWaiter.IsWatching)
+                {
+                    int initialWaitMs = AdaptiveBackoff.CalculateDelayMs(0, spec.PollIntervalMs);
+                    if (initialWaitMs > 0)
+                    {
+                        await resultFileWaiter.WaitAsync(initialWaitMs, cancellationToken);
+                        resultFileWaiter.ConsumeSignal();
+
+                        if (TryConsumeTerminalResult(spec, out var fastResult))
+                        {
+                            return fastResult!;
+                        }
+                    }
+
+                    pollIteration = 1;
+                }
+
                 // 3. Poll socket
                 string? pollResp = await UnitySocketTransport.SendCommandWithCachedPortAsync(
                     _processManager,
@@ -188,6 +221,8 @@ public class OperationPoller : IOperationPoller
                     // Socket communication failed or port file is missing. Check if Unity process has died.
                     if (!_processManager.IsUnityRunning(out _))
                     {
+                        _watcherPool.InvalidateForFilePath(spec.ResultFilePath);
+
                         // Brief grace period in case result was written as process exited
                         await Task.Delay(300, cancellationToken);
                         if (TryConsumeTerminalResult(spec, out var finalCheck))
@@ -304,19 +339,24 @@ public class OperationPoller : IOperationPoller
             };
         }
 
-        if (TryConsumeTerminalResult(spec, out var terminalRes))
-        {
-            return terminalRes!;
-        }
-
         var terminal = ProtocolCodec.TryCreateImmediateTerminalResult<TResult>(pollResp, spec.OperationId);
         if (terminal != null)
         {
+            if (TryConsumeTerminalResult(spec, out var terminalRes))
+            {
+                return terminalRes!;
+            }
+
             return CompleteResult(spec, terminal);
         }
 
         if (pollResp.StartsWith("SUCCESS", StringComparison.OrdinalIgnoreCase))
         {
+            if (TryConsumeTerminalResult(spec, out var terminalRes))
+            {
+                return terminalRes!;
+            }
+
             if (spec.RequireDurableResult)
             {
                 return null;
@@ -337,6 +377,11 @@ public class OperationPoller : IOperationPoller
         }
 
         return null;
+    }
+
+    public void Dispose()
+    {
+        _watcherPool.Dispose();
     }
 
     private static bool TryConsumeTerminalResult<TResult>(
