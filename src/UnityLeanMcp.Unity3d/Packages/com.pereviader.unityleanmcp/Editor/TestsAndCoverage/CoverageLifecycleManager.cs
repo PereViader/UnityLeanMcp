@@ -85,11 +85,20 @@ namespace UnityLeanMcp
             public string captureStatus, captureMessage;
         }
 
+        private static CapturedCoverage s_CachedCapturedCoverage;
+
         internal static CapturedCoverage ReadCapturedCoverage()
         {
+            if (s_CachedCapturedCoverage != null)
+                return s_CachedCapturedCoverage;
+
             string capturedJson = SessionState.GetString(CapturedCoverageKey, "");
             if (string.IsNullOrEmpty(capturedJson)) return null;
-            try { return JsonUtility.FromJson<CapturedCoverage>(capturedJson); }
+            try
+            {
+                s_CachedCapturedCoverage = JsonUtility.FromJson<CapturedCoverage>(capturedJson);
+                return s_CachedCapturedCoverage;
+            }
             catch { return null; }
         }
 
@@ -122,7 +131,14 @@ namespace UnityLeanMcp
             }
         }
 
-        internal static void ClearCapturedCoverage() => SessionState.EraseString(CapturedCoverageKey);
+        internal static void ClearCachedCapturedCoverage() => s_CachedCapturedCoverage = null;
+
+        internal static void ClearCapturedCoverage()
+        {
+            s_CachedCapturedCoverage = null;
+            SessionState.EraseString(CapturedCoverageKey);
+        }
+
         internal static void ClearCoverageAttempt()
         {
             ResetIdleUpdates();
@@ -637,6 +653,7 @@ namespace UnityLeanMcp
                 files = reports
             };
             SessionState.SetString(CapturedCoverageKey, JsonUtility.ToJson(captured));
+            s_CachedCapturedCoverage = captured;
             return true;
         }
     }
