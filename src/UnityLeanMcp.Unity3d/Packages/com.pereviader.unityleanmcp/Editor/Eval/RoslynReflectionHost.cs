@@ -27,11 +27,33 @@ namespace UnityLeanMcp
             public MethodInfo GetRootMethod;
             public MethodInfo DescendantNodesMethod;
 
+            public object[] ParseTextDefaultArgsTemplate;
+            public object[] CreateFromFileDefaultArgsTemplate;
+            public object[] EmitDefaultArgsTemplate;
+            public object[] GetRootInvokeArgs;
+            public object[] DescendantNodesInvokeArgs;
+
+            public PropertyInfo EmitResultSuccessProperty;
+            public PropertyInfo EmitResultDiagnosticsProperty;
+            public PropertyInfo SyntaxNodeSpanProperty;
+            public PropertyInfo SyntaxNodeParentProperty;
+            public PropertyInfo TextSpanStartProperty;
+            public PropertyInfo TextSpanLengthProperty;
+            public PropertyInfo ReturnStatementExpressionProperty;
+            public PropertyInfo MethodDeclarationIdentifierProperty;
+
             public Type CompilationType;
             public Type CompilationOptionsType;
             public Type SyntaxTreeType;
             public Type SyntaxTreeBaseType;
             public Type MetadataReferenceType;
+            public Type UsingDirectiveSyntaxType;
+            public Type ReturnStatementSyntaxType;
+            public Type MethodDeclarationSyntaxType;
+            public Type SimpleLambdaExpressionSyntaxType;
+            public Type ParenthesizedLambdaExpressionSyntaxType;
+            public Type AnonymousMethodExpressionSyntaxType;
+            public Type LocalFunctionStatementSyntaxType;
             public object CompilationOptions;
         }
 
@@ -66,10 +88,30 @@ namespace UnityLeanMcp
         internal static MethodInfo EmitMethod { get; private set; }
         internal static MethodInfo GetRootMethod { get; private set; }
         internal static MethodInfo DescendantNodesMethod { get; private set; }
+        internal static object[] ParseTextDefaultArgsTemplate { get; private set; }
+        internal static object[] CreateFromFileDefaultArgsTemplate { get; private set; }
+        internal static object[] EmitDefaultArgsTemplate { get; private set; }
+        internal static object[] GetRootInvokeArgs { get; private set; }
+        internal static object[] DescendantNodesInvokeArgs { get; private set; }
+        internal static PropertyInfo EmitResultSuccessProperty { get; private set; }
+        internal static PropertyInfo EmitResultDiagnosticsProperty { get; private set; }
+        internal static PropertyInfo SyntaxNodeSpanProperty { get; private set; }
+        internal static PropertyInfo SyntaxNodeParentProperty { get; private set; }
+        internal static PropertyInfo TextSpanStartProperty { get; private set; }
+        internal static PropertyInfo TextSpanLengthProperty { get; private set; }
+        internal static PropertyInfo ReturnStatementExpressionProperty { get; private set; }
+        internal static PropertyInfo MethodDeclarationIdentifierProperty { get; private set; }
         internal static Type CompilationType { get; private set; }
         internal static Type SyntaxTreeType { get; private set; }
         internal static Type SyntaxTreeBaseType { get; private set; }
         internal static Type MetadataReferenceType { get; private set; }
+        internal static Type UsingDirectiveSyntaxType { get; private set; }
+        internal static Type ReturnStatementSyntaxType { get; private set; }
+        internal static Type MethodDeclarationSyntaxType { get; private set; }
+        internal static Type SimpleLambdaExpressionSyntaxType { get; private set; }
+        internal static Type ParenthesizedLambdaExpressionSyntaxType { get; private set; }
+        internal static Type AnonymousMethodExpressionSyntaxType { get; private set; }
+        internal static Type LocalFunctionStatementSyntaxType { get; private set; }
         internal static object CompilationOptions { get; private set; }
 
         public static RoslynSupportStatus GetSupportStatus()
@@ -106,10 +148,30 @@ namespace UnityLeanMcp
                 EmitMethod = state.EmitMethod;
                 GetRootMethod = state.GetRootMethod;
                 DescendantNodesMethod = state.DescendantNodesMethod;
+                ParseTextDefaultArgsTemplate = state.ParseTextDefaultArgsTemplate;
+                CreateFromFileDefaultArgsTemplate = state.CreateFromFileDefaultArgsTemplate;
+                EmitDefaultArgsTemplate = state.EmitDefaultArgsTemplate;
+                GetRootInvokeArgs = state.GetRootInvokeArgs;
+                DescendantNodesInvokeArgs = state.DescendantNodesInvokeArgs;
+                EmitResultSuccessProperty = state.EmitResultSuccessProperty;
+                EmitResultDiagnosticsProperty = state.EmitResultDiagnosticsProperty;
+                SyntaxNodeSpanProperty = state.SyntaxNodeSpanProperty;
+                SyntaxNodeParentProperty = state.SyntaxNodeParentProperty;
+                TextSpanStartProperty = state.TextSpanStartProperty;
+                TextSpanLengthProperty = state.TextSpanLengthProperty;
+                ReturnStatementExpressionProperty = state.ReturnStatementExpressionProperty;
+                MethodDeclarationIdentifierProperty = state.MethodDeclarationIdentifierProperty;
                 CompilationType = state.CompilationType;
                 SyntaxTreeType = state.SyntaxTreeType;
                 SyntaxTreeBaseType = state.SyntaxTreeBaseType;
                 MetadataReferenceType = state.MetadataReferenceType;
+                UsingDirectiveSyntaxType = state.UsingDirectiveSyntaxType;
+                ReturnStatementSyntaxType = state.ReturnStatementSyntaxType;
+                MethodDeclarationSyntaxType = state.MethodDeclarationSyntaxType;
+                SimpleLambdaExpressionSyntaxType = state.SimpleLambdaExpressionSyntaxType;
+                ParenthesizedLambdaExpressionSyntaxType = state.ParenthesizedLambdaExpressionSyntaxType;
+                AnonymousMethodExpressionSyntaxType = state.AnonymousMethodExpressionSyntaxType;
+                LocalFunctionStatementSyntaxType = state.LocalFunctionStatementSyntaxType;
                 CompilationOptions = state.CompilationOptions;
                 s_IsSupported = true;
                 s_UnsupportedReason = "";
@@ -147,10 +209,30 @@ namespace UnityLeanMcp
                 EmitMethod = null;
                 GetRootMethod = null;
                 DescendantNodesMethod = null;
+                ParseTextDefaultArgsTemplate = null;
+                CreateFromFileDefaultArgsTemplate = null;
+                EmitDefaultArgsTemplate = null;
+                GetRootInvokeArgs = null;
+                DescendantNodesInvokeArgs = null;
+                EmitResultSuccessProperty = null;
+                EmitResultDiagnosticsProperty = null;
+                SyntaxNodeSpanProperty = null;
+                SyntaxNodeParentProperty = null;
+                TextSpanStartProperty = null;
+                TextSpanLengthProperty = null;
+                ReturnStatementExpressionProperty = null;
+                MethodDeclarationIdentifierProperty = null;
                 CompilationType = null;
                 SyntaxTreeType = null;
                 SyntaxTreeBaseType = null;
                 MetadataReferenceType = null;
+                UsingDirectiveSyntaxType = null;
+                ReturnStatementSyntaxType = null;
+                MethodDeclarationSyntaxType = null;
+                SimpleLambdaExpressionSyntaxType = null;
+                ParenthesizedLambdaExpressionSyntaxType = null;
+                AnonymousMethodExpressionSyntaxType = null;
+                LocalFunctionStatementSyntaxType = null;
                 CompilationOptions = null;
             }
         }
@@ -177,33 +259,56 @@ namespace UnityLeanMcp
             };
         }
 
-        internal static object InvokeCreateFromFile(MethodInfo method, string path)
+        internal static object[] BuildDefaultArgumentTemplate(MethodInfo method)
         {
-            var pars = method.GetParameters();
-            if (pars.Length == 1)
+            if (method == null)
             {
-                return method.Invoke(null, new object[] { path });
+                return null;
             }
 
-            var args = new object[pars.Length];
-            args[0] = path;
+            var pars = method.GetParameters();
+            var template = new object[pars.Length];
             for (int i = 1; i < pars.Length; i++)
             {
                 if (pars[i].DefaultValue != DBNull.Value && pars[i].DefaultValue != null)
                 {
-                    args[i] = pars[i].DefaultValue;
+                    template[i] = pars[i].DefaultValue;
                 }
                 else if (pars[i].ParameterType.IsValueType)
                 {
-                    args[i] = Activator.CreateInstance(pars[i].ParameterType);
+                    template[i] = Activator.CreateInstance(pars[i].ParameterType);
                 }
                 else
                 {
-                    args[i] = null;
+                    template[i] = null;
                 }
             }
 
-            return method.Invoke(null, args);
+            return template;
+        }
+
+        internal static object[] CreateInvocationArguments(object[] template, object firstArg)
+        {
+            if (template == null || template.Length <= 1)
+            {
+                return new object[] { firstArg };
+            }
+
+            var args = (object[])template.Clone();
+            args[0] = firstArg;
+            return args;
+        }
+
+        internal static object InvokeCreateFromFile(MethodInfo method, string path) =>
+            InvokeCreateFromFile(
+                method,
+                ReferenceEquals(method, CreateFromFileMethod) ? CreateFromFileDefaultArgsTemplate : null,
+                path);
+
+        internal static object InvokeCreateFromFile(MethodInfo method, object[] defaultArgsTemplate, string path)
+        {
+            object[] template = defaultArgsTemplate ?? BuildDefaultArgumentTemplate(method);
+            return method.Invoke(null, CreateInvocationArguments(template, path));
         }
 
         internal static object GetOrCreateMetadataReference(string fullPath, Func<string, object> factory, bool verifyFileExists = true)
@@ -312,19 +417,59 @@ namespace UnityLeanMcp
                     return state;
                 }
 
+                state.ParseTextDefaultArgsTemplate = BuildDefaultArgumentTemplate(state.ParseTextMethod);
+                state.CreateFromFileDefaultArgsTemplate = BuildDefaultArgumentTemplate(state.CreateFromFileMethod);
+                state.EmitDefaultArgsTemplate = BuildDefaultArgumentTemplate(state.EmitMethod);
+
+                Type emitResultType = state.EmitMethod.ReturnType;
+                state.EmitResultSuccessProperty = emitResultType != null ? emitResultType.GetProperty("Success") : null;
+                state.EmitResultDiagnosticsProperty = emitResultType != null ? emitResultType.GetProperty("Diagnostics") : null;
+
                 state.GetRootMethod = state.SyntaxTreeType.GetMethod("GetRoot", new Type[] { typeof(CancellationToken) }) ?? state.SyntaxTreeType.GetMethod("GetRoot", Type.EmptyTypes);
+                if (state.GetRootMethod != null)
+                {
+                    state.GetRootInvokeArgs = state.GetRootMethod.GetParameters().Length == 1
+                        ? new object[] { CancellationToken.None }
+                        : null;
+                }
+
                 Type syntaxNodeType = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.SyntaxNode");
                 if (syntaxNodeType != null)
                 {
                     state.DescendantNodesMethod = syntaxNodeType.GetMethod("DescendantNodes", new Type[] { typeof(Func<,>).MakeGenericType(syntaxNodeType, typeof(bool)), typeof(bool) }) ?? syntaxNodeType.GetMethod("DescendantNodes", Type.EmptyTypes);
+                    if (state.DescendantNodesMethod != null)
+                    {
+                        state.DescendantNodesInvokeArgs = state.DescendantNodesMethod.GetParameters().Length == 2
+                            ? new object[] { null, false }
+                            : null;
+                    }
+
+                    state.SyntaxNodeSpanProperty = syntaxNodeType.GetProperty("Span");
+                    state.SyntaxNodeParentProperty = syntaxNodeType.GetProperty("Parent");
+                    if (state.SyntaxNodeSpanProperty != null)
+                    {
+                        Type textSpanType = state.SyntaxNodeSpanProperty.PropertyType;
+                        state.TextSpanStartProperty = textSpanType.GetProperty("Start");
+                        state.TextSpanLengthProperty = textSpanType.GetProperty("Length");
+                    }
                 }
+
+                state.UsingDirectiveSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax");
+                state.ReturnStatementSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.ReturnStatementSyntax");
+                state.MethodDeclarationSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax");
+                state.SimpleLambdaExpressionSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.SimpleLambdaExpressionSyntax");
+                state.ParenthesizedLambdaExpressionSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.ParenthesizedLambdaExpressionSyntax");
+                state.AnonymousMethodExpressionSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousMethodExpressionSyntax");
+                state.LocalFunctionStatementSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax");
+                state.ReturnStatementExpressionProperty = state.ReturnStatementSyntaxType != null ? state.ReturnStatementSyntaxType.GetProperty("Expression") : null;
+                state.MethodDeclarationIdentifierProperty = state.MethodDeclarationSyntaxType != null ? state.MethodDeclarationSyntaxType.GetProperty("Identifier") : null;
 
                 try
                 {
                     string testPath = typeof(object).Assembly.Location;
                     if (!string.IsNullOrEmpty(testPath) && File.Exists(testPath))
                     {
-                        var testRef = InvokeCreateFromFile(state.CreateFromFileMethod, testPath);
+                        var testRef = InvokeCreateFromFile(state.CreateFromFileMethod, state.CreateFromFileDefaultArgsTemplate, testPath);
                         if (testRef == null)
                         {
                             state.UnsupportedReason = "MetadataReference.CreateFromFile returned null.";

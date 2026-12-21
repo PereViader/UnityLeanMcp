@@ -166,27 +166,18 @@ namespace UnityLeanMcp
                 using (var ms = new MemoryStream())
                 {
                     MethodInfo emitMethod = RoslynReflectionHost.EmitMethod;
-                    object emitResult;
-                    if (emitMethod.GetParameters().Length == 1)
-                    {
-                        emitResult = emitMethod.Invoke(compilation, new object[] { ms });
-                    }
-                    else
-                    {
-                        var emitPars = emitMethod.GetParameters();
-                        var emitArgs = new object[emitPars.Length];
-                        emitArgs[0] = ms;
-                        for (int i = 1; i < emitPars.Length; i++)
-                        {
-                            emitArgs[i] = emitPars[i].DefaultValue != DBNull.Value ? emitPars[i].DefaultValue : null;
-                        }
-                        emitResult = emitMethod.Invoke(compilation, emitArgs);
-                    }
+                    object[] emitTemplate = RoslynReflectionHost.EmitDefaultArgsTemplate
+                        ?? RoslynReflectionHost.BuildDefaultArgumentTemplate(emitMethod);
+                    object emitResult = emitMethod.Invoke(
+                        compilation,
+                        RoslynReflectionHost.CreateInvocationArguments(emitTemplate, ms));
 
-                    var successProp = emitResult.GetType().GetProperty("Success");
+                    PropertyInfo successProp = RoslynReflectionHost.EmitResultSuccessProperty
+                        ?? emitResult.GetType().GetProperty("Success");
                     if (!(bool)successProp.GetValue(emitResult))
                     {
-                        var diagsProp = emitResult.GetType().GetProperty("Diagnostics");
+                        PropertyInfo diagsProp = RoslynReflectionHost.EmitResultDiagnosticsProperty
+                            ?? emitResult.GetType().GetProperty("Diagnostics");
                         var diags = (System.Collections.IEnumerable)diagsProp.GetValue(emitResult);
                         foreach (var d in diags)
                         {
@@ -289,7 +280,10 @@ namespace UnityLeanMcp
                 {
                     object mref = GetOrCreateMetadataReference(
                         fullPath,
-                        p => RoslynReflectionHost.InvokeCreateFromFile(RoslynReflectionHost.CreateFromFileMethod, p),
+                        p => RoslynReflectionHost.InvokeCreateFromFile(
+                            RoslynReflectionHost.CreateFromFileMethod,
+                            RoslynReflectionHost.CreateFromFileDefaultArgsTemplate,
+                            p),
                         verifyFileExists: false);
                     if (mref != null)
                     {

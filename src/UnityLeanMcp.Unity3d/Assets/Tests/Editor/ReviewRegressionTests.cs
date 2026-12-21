@@ -313,6 +313,79 @@ namespace UnityLeanMcpTests
             }
         }
 
+        [Test]
+        public void EvalHandlerCachesTypedDelegateAndPreservesRoslynReturnAndUsingClassification()
+        {
+            if (!RoslynCompilerHelper.IsSupported)
+            {
+                Assert.Ignore("Roslyn is not supported in this Editor: " + RoslynCompilerHelper.UnsupportedReason);
+            }
+
+            // Pre-filter and full Roslyn classification parity
+            Assert.That(RoslynCompilerHelper.HasTopLevelValueReturn("var x = 1;", alreadyCleaned: true), Is.False);
+            Assert.That(RoslynCompilerHelper.HasTopLevelValueReturn("return;", alreadyCleaned: true), Is.False);
+            Assert.That(RoslynCompilerHelper.HasTopLevelValueReturn("Func<int> f = () => { return 1; };", alreadyCleaned: true), Is.False);
+            Assert.That(RoslynCompilerHelper.HasTopLevelValueReturn("string s = \"return 1;\";", alreadyCleaned: true), Is.False);
+            Assert.That(RoslynCompilerHelper.HasTopLevelValueReturn("return 42;", alreadyCleaned: true), Is.True);
+
+            // Using directive extraction vs using statement
+            Assert.That(RoslynCompilerHelper.ExtractUsingDirectives("using System.Text;\nreturn new StringBuilder().Length;", out var usings, out var cleanedBody), Is.True);
+            Assert.That(usings, Contains.Item("using System.Text;"));
+            Assert.That(cleanedBody, Does.Not.Contain("using System.Text;"));
+            Assert.That(RoslynCompilerHelper.ExtractUsingDirectives("using (var ms = new System.IO.MemoryStream()) { return ms.Length; }", out var stmtUsings, out _), Is.False);
+            Assert.That(stmtUsings, Is.Empty);
+
+            // Typed delegate caching for both value-returning (Task<object>) and void (Task) snippets
+            EvalHandler.ClearCache();
+            Assert.That(EvalHandler.TryGetOrCompileSnippet("return 123;", out var del1, out bool isVoid1, out var errs1), Is.True, string.Join("\n", errs1));
+            Assert.That(isVoid1, Is.False);
+            Assert.That(del1, Is.Not.Null);
+            Assert.That(EvalHandler.TryGetOrCompileSnippet("return 123;", out var del1Cached, out bool isVoid1Cached, out _), Is.True);
+            Assert.That(del1Cached, Is.SameAs(del1));
+            Assert.That(isVoid1Cached, Is.False);
+
+            var taskObj = del1(System.Threading.CancellationToken.None) as System.Threading.Tasks.Task<object>;
+            Assert.That(taskObj, Is.Not.Null);
+            Assert.That(taskObj.GetAwaiter().GetResult(), Is.EqualTo(123));
+
+            Assert.That(EvalHandler.TryGetOrCompileSnippet("int a = 1 + 1;", out var voidDel, out bool isVoid2, out var errs2), Is.True, string.Join("\n", errs2));
+            Assert.That(isVoid2, Is.True);
+            var voidTask = voidDel(System.Threading.CancellationToken.None) as System.Threading.Tasks.Task;
+            Assert.That(voidTask, Is.Not.Null);
+            voidTask.GetAwaiter().GetResult();
+
+            // OperationExecutionEngine fast-path unwrapping for Task<object> and generic Task<T> fallback
+            using (var scope = new IsolatedOperation(OperationKinds.Eval))
+            {
+                string resultPath = Path.Combine(scope.Root, "eval_task_obj.json");
+                OperationExecutionEngine.Execute(
+                    operationId: scope.Id,
+                    operationKind: OperationKinds.Eval,
+                    resultFilePath: resultPath,
+                    isVoid: false,
+                    invoker: del1,
+                    canCancel: false);
+                var result = JsonUtility.FromJson<UnityOperationResult>(File.ReadAllText(resultPath));
+                Assert.That(result.success, Is.True);
+                Assert.That(result.payload, Is.EqualTo("123"));
+            }
+
+            using (var scope = new IsolatedOperation(OperationKinds.Eval))
+            {
+                string resultPath = Path.Combine(scope.Root, "eval_task_int.json");
+                OperationExecutionEngine.Execute(
+                    operationId: scope.Id,
+                    operationKind: OperationKinds.Eval,
+                    resultFilePath: resultPath,
+                    isVoid: false,
+                    invoker: _ => System.Threading.Tasks.Task.FromResult(456),
+                    canCancel: false);
+                var result = JsonUtility.FromJson<UnityOperationResult>(File.ReadAllText(resultPath));
+                Assert.That(result.success, Is.True);
+                Assert.That(result.payload, Is.EqualTo("456"));
+            }
+        }
+
         [Serializable] public class InstallerDocument { public string keep; public InstallerServers mcpServers; }
         [Serializable] public class InstallerServers { public InstallerServer other; }
         [Serializable] public class InstallerServer { public string command; }
