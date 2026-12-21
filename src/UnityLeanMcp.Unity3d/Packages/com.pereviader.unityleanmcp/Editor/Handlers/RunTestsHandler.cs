@@ -225,8 +225,11 @@ namespace UnityLeanMcp
 
                 // Persist the complete run identity before acknowledging the command.
                 // The client can therefore recover if this socket is closed by a reload
-                // immediately after the command is dispatched.
-                string runId = WriteTestRunningState(operationId, mode, testArgs);
+                // immediately after the command is dispatched. Non-coverage runs enter
+                // RunTests synchronously on this tick, so write Running directly to
+                // avoid a redundant Queued -> Running atomic disk write.
+                string initialStatus = testArgs.coverage ? OperationStatus.Queued : OperationStatus.Running;
+                string runId = WriteTestRunningState(operationId, mode, testArgs, initialStatus);
                 if (string.IsNullOrEmpty(runId))
                 {
                     writer.WriteLine("ERROR: Could not persist test run state.");
@@ -390,7 +393,7 @@ namespace UnityLeanMcp
             return new List<string>(failedNames);
         }
 
-        private static string WriteTestRunningState(string runId, TestMode mode, RunTestsArgs args)
+        private static string WriteTestRunningState(string runId, TestMode mode, RunTestsArgs args, string initialStatus)
         {
             if (string.IsNullOrEmpty(runId) || !UnityCommandGate.IsOwnedBy(runId, OperationKinds.Test))
                 return null;
@@ -409,7 +412,7 @@ namespace UnityLeanMcp
                     categoryNames = CloneStringArray(args.categoryNames),
                     assemblyNames = CloneStringArray(args.assemblyNames),
                     coverage = args.coverage,
-                    status = OperationStatus.Queued,
+                    status = initialStatus,
                     startedUtc = DateTime.UtcNow.ToString("o"),
                     currentTestName = ""
                 };
@@ -448,7 +451,9 @@ namespace UnityLeanMcp
                     assemblyNames = NonEmptyOrNull(args.assemblyNames)
                 };
 
-                UpdateTestRunStatus(runId, OperationStatus.Running);
+                var currentState = ReadRunningState();
+                if (currentState == null || currentState.runId != runId || currentState.status != OperationStatus.Running)
+                    UpdateTestRunStatus(runId, OperationStatus.Running);
                 UnityCommandGate.Update(runId, OperationStatus.Executing);
                 s_Callbacks.BindRun(runId);
 

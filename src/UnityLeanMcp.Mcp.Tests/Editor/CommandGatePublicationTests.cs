@@ -942,6 +942,168 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Contains("\"status\":\"Cancelling\"", missResponse);
     }
 
+    [Fact]
+    public void RunTestsHandler_NonCoverageLaunch_WritesRunningDirectlyAndCollapsesDuplicateDiskWrite()
+    {
+        const string runId = "op-launch-collapsed";
+        UnityLeanMcpCompilationTracker.IsCompiling = false;
+        UnityLeanMcpCompilationTracker.RefreshPending = false;
+        UnityLeanMcpCompilationTracker.RefreshRequired = false;
+        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
+        UnityEditor.EditorApplication.isCompiling = false;
+        UnityEditor.EditorApplication.isUpdating = false;
+
+        var events = new List<string>();
+        var writes = new List<UnityLeanMcp.UnityTestRunState>();
+        UnityCommandGate.WriteAtomicHook = (path, content, _) =>
+        {
+            if (string.Equals(path, UnityLeanMcpPaths.TestRunningFile, StringComparison.OrdinalIgnoreCase))
+            {
+                var parsed = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunState>(content)!;
+                writes.Add(parsed);
+                events.Add($"write:{parsed.status}:{(!string.IsNullOrEmpty(parsed.jobGuid) ? "guid" : "noguid")}");
+            }
+            File.WriteAllText(path, content);
+        };
+
+        var handler = new RunTestsHandler();
+        using var stream = new MemoryStream();
+        using var writer = new RecordingLineWriter(stream, line => events.Add($"ack:{line}"));
+        handler.Handle($"{runId} {{\"mode\":\"editmode\"}}", writer);
+
+        Assert.Equal(2, writes.Count);
+        Assert.Equal(OperationStatus.Running, writes[0].status);
+        Assert.True(string.IsNullOrEmpty(writes[0].jobGuid));
+        Assert.Equal(OperationStatus.Running, writes[1].status);
+        Assert.False(string.IsNullOrEmpty(writes[1].jobGuid));
+        Assert.Equal(new[] { "write:Running:noguid", "ack:RUNNING", "write:Running:guid" }, events);
+
+        Assert.True(RunTestsHandler.TryReadRunningStateJson(runId, out string polledJson));
+        var polled = System.Text.Json.JsonSerializer.Deserialize<UnityLeanMcp.Mcp.UnityTestRunState>(polledJson);
+        Assert.NotNull(polled);
+        Assert.Equal(runId, polled!.RunId);
+        Assert.Equal(OperationStatus.Running, polled.Status);
+    }
+
+    [Fact]
+    public void RunTestsHandler_CoverageLaunch_WritesQueuedBeforePreparationThenRunningOnExecution()
+    {
+        const string runId = "op-launch-coverage";
+        UnityEngine.TestTools.Coverage.enabled = true;
+        UnityLeanMcpCompilationTracker.IsCompiling = false;
+        UnityLeanMcpCompilationTracker.IsUpdating = false;
+        UnityLeanMcpCompilationTracker.RefreshPending = false;
+        UnityLeanMcpCompilationTracker.RefreshRequired = false;
+        UnityLeanMcpCompilationTracker.AwaitingCompilationStart = false;
+        UnityLeanMcpCompilationTracker.CompilationInProgress = false;
+        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
+        UnityEditor.EditorApplication.isCompiling = false;
+        UnityEditor.EditorApplication.isUpdating = false;
+
+        var statusesWritten = new List<string>();
+        UnityCommandGate.WriteAtomicHook = (path, content, _) =>
+        {
+            if (string.Equals(path, UnityLeanMcpPaths.TestRunningFile, StringComparison.OrdinalIgnoreCase))
+            {
+                var parsed = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunState>(content)!;
+                statusesWritten.Add(parsed.status);
+            }
+            File.WriteAllText(path, content);
+        };
+
+        var handler = new RunTestsHandler();
+        using var stream = new MemoryStream();
+        using var writer = new StreamWriter(stream) { AutoFlush = true };
+        handler.Handle($"{runId} {{\"mode\":\"editmode\",\"coverage\":true}}", writer);
+
+        Assert.Single(statusesWritten);
+        Assert.Equal(OperationStatus.Queued, statusesWritten[0]);
+        Assert.Equal("RUNNING", System.Text.Encoding.UTF8.GetString(stream.ToArray()).Trim());
+
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        CoverageLifecycleManager.ObserveCompilationFinished();
+        for (int i = 0; i < 10 && statusesWritten.Count < 3; i++)
+            EditorApplication.Tick();
+
+        Assert.Equal(new[] { OperationStatus.Queued, OperationStatus.Running, OperationStatus.Running }, statusesWritten);
+    }
+
+    [Fact]
+    public void RunTestsHandler_UpdateTestRunProgress_ReusesFilterArraysAndLazilySerializesEscapedJsonOnPoll()
+    {
+        const string runId = "op-lazy-progress-json";
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
+        var initial = new UnityLeanMcp.UnityTestRunState
+        {
+            runId = runId,
+            mode = "EditMode",
+            testNames = new[] { "Suite.Test\"One\"", "Suite\\TestTwo" },
+            groupNames = new[] { "^Suite\\." },
+            categoryNames = null!,
+            assemblyNames = new[] { "Assembly.Tests" },
+            coverage = true,
+            status = OperationStatus.Running,
+            jobGuid = "job-123",
+            startedUtc = "2026-12-21T00:00:00Z",
+            totalTests = 10,
+            completedTests = 0,
+            passCount = 0,
+            failCount = 0,
+            skipCount = 0,
+            currentTestName = ""
+        };
+        File.WriteAllText(UnityLeanMcpPaths.TestRunningFile, UnityEngine.JsonUtility.ToJson(initial));
+        RunTestsHandler.ClearCachedRunState();
+
+        var before = RunTestsHandler.ReadRunningState();
+        Assert.NotNull(before);
+
+        string trickyTestName = "Suite.TestWith\"Quotes\"\\Slash\nNewline\tTab";
+        RunTestsHandler.UpdateTestRunProgress(runId, 10, 4, 3, 1, 0, trickyTestName);
+        var after = RunTestsHandler.ReadRunningState();
+        Assert.NotNull(after);
+        Assert.False(ReferenceEquals(before, after));
+        Assert.True(ReferenceEquals(before!.testNames, after!.testNames));
+        Assert.True(ReferenceEquals(before.groupNames, after.groupNames));
+        Assert.True(ReferenceEquals(before.assemblyNames, after.assemblyNames));
+
+        Assert.True(RunTestsHandler.TryReadRunningStateJson(runId, out string json1));
+        Assert.True(RunTestsHandler.TryReadRunningStateJson(runId, out string json2));
+        Assert.True(ReferenceEquals(json1, json2));
+        Assert.DoesNotContain("\n", json1);
+
+        var hostState = System.Text.Json.JsonSerializer.Deserialize<UnityLeanMcp.Mcp.UnityTestRunState>(json1);
+        Assert.NotNull(hostState);
+        Assert.Equal(runId, hostState!.RunId);
+        Assert.Equal("EditMode", hostState.Mode);
+        Assert.Equal(OperationStatus.Running, hostState.Status);
+        Assert.Equal(10, hostState.TotalTests);
+        Assert.Equal(4, hostState.CompletedTests);
+        Assert.Equal(3, hostState.PassCount);
+        Assert.Equal(1, hostState.FailCount);
+        Assert.Equal(0, hostState.SkipCount);
+        Assert.Equal(trickyTestName, hostState.CurrentTestName);
+        Assert.Equal(new[] { "Suite.Test\"One\"", "Suite\\TestTwo" }, hostState.TestNames);
+        Assert.Equal(new[] { "^Suite\\." }, hostState.GroupNames);
+        Assert.Empty(hostState.CategoryNames!);
+        Assert.Equal(new[] { "Assembly.Tests" }, hostState.AssemblyNames);
+
+        var editorRoundTrip = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunState>(json1);
+        Assert.NotNull(editorRoundTrip);
+        Assert.Equal("job-123", editorRoundTrip!.jobGuid);
+        Assert.True(editorRoundTrip.coverage);
+        Assert.Equal(trickyTestName, editorRoundTrip.currentTestName);
+    }
+
+    private sealed class RecordingLineWriter(Stream stream, Action<string> onLine) : StreamWriter(stream)
+    {
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            onLine(value ?? "");
+        }
+    }
+
     [Theory]
     [InlineData(true, "NO_OPERATION")]
     [InlineData(false, "NOT_CANCELABLE")]
