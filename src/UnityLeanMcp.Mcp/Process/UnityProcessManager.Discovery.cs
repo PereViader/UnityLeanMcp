@@ -175,7 +175,7 @@ public partial class UnityProcessManager
         string pidIdentityFile = GetPidIdentityFilePath();
         if (_processIdentityStore.TryRead(out var identity) && identity.ProcessId > 0)
         {
-            if (IsOwnedPid(identity.ProcessId))
+            if (IsOwnedPid(identity.ProcessId, identity))
             {
                 processId = identity.ProcessId;
                 return true;
@@ -310,7 +310,7 @@ public partial class UnityProcessManager
         }
     }
 
-    private bool IsOwnedPid(int pid)
+    private bool IsOwnedPid(int pid, UnityProcessIdentityRecord? cachedIdentity = null)
     {
         if (ProcessProvider != null)
         {
@@ -329,7 +329,17 @@ public partial class UnityProcessManager
             return false;
         }
 
-        if (!_processIdentityStore.TryRead(out var identity) || identity.ProcessId != pid)
+        UnityProcessIdentityRecord identity;
+        if (cachedIdentity != null)
+        {
+            if (cachedIdentity.ProcessId != pid)
+            {
+                return false;
+            }
+
+            identity = cachedIdentity;
+        }
+        else if (!_processIdentityStore.TryRead(out identity) || identity.ProcessId != pid)
         {
             return false;
         }

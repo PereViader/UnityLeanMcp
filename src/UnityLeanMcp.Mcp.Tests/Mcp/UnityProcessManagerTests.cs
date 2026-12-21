@@ -197,6 +197,44 @@ public class UnityProcessManagerTests
     }
 
     [Fact]
+    public void ReadFileWithRetry_WhenFileNotFoundException_DoesNotRetry()
+    {
+        int attempts = 0;
+        Assert.Throws<FileNotFoundException>(() =>
+            FileIoRetryHelper.ReadFileWithRetry(
+                "missing_file.txt",
+                maxRetries: 5,
+                delayMs: 30_000,
+                fromOffset: 0,
+                reader: (path, offset) =>
+                {
+                    attempts++;
+                    throw new FileNotFoundException("Missing file", path);
+                }));
+
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public void ReadFileWithRetry_WhenDirectoryNotFoundException_DoesNotRetry()
+    {
+        int attempts = 0;
+        Assert.Throws<DirectoryNotFoundException>(() =>
+            FileIoRetryHelper.ReadFileWithRetry(
+                "missing_dir/file.txt",
+                maxRetries: 5,
+                delayMs: 30_000,
+                fromOffset: 0,
+                reader: (path, offset) =>
+                {
+                    attempts++;
+                    throw new DirectoryNotFoundException("Missing directory");
+                }));
+
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
     public void ReadFileWithRetry_WhenFileInitiallyLocked_RetriesAndReadsContent()
     {
         string tempFile = Path.GetTempFileName();
@@ -308,6 +346,44 @@ public class UnityProcessManagerTests
 
         Assert.Contains("Persistent sharing violation", ex.Message);
         Assert.Equal(3, attempts);
+    }
+
+    [Fact]
+    public async Task ReadFileWithRetryAsync_WhenFileNotFoundException_DoesNotRetry()
+    {
+        int attempts = 0;
+        await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            FileIoRetryHelper.ReadFileWithRetryAsync(
+                "missing_file.txt",
+                maxRetries: 5,
+                delayMs: 30_000,
+                fromOffset: 0,
+                reader: (path, _, _) =>
+                {
+                    attempts++;
+                    throw new FileNotFoundException("Missing file", path);
+                }));
+
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task ReadFileWithRetryAsync_WhenDirectoryNotFoundException_DoesNotRetry()
+    {
+        int attempts = 0;
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() =>
+            FileIoRetryHelper.ReadFileWithRetryAsync(
+                "missing_dir/file.txt",
+                maxRetries: 5,
+                delayMs: 30_000,
+                fromOffset: 0,
+                reader: (_, _, _) =>
+                {
+                    attempts++;
+                    throw new DirectoryNotFoundException("Missing directory");
+                }));
+
+        Assert.Equal(1, attempts);
     }
 
     [Fact]
@@ -496,6 +572,80 @@ public class UnityProcessManagerTests
                 cancellationToken: cts.Token));
 
         Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task ReadFileDeltaWithRetryAsync_WhenFileNotFoundException_DoesNotRetry()
+    {
+        int attempts = 0;
+        await Assert.ThrowsAsync<FileNotFoundException>(() =>
+            FileIoRetryHelper.ReadFileDeltaWithRetryAsync(
+                "missing_file.txt",
+                fromOffset: 0,
+                maxRetries: 5,
+                delayMs: 30_000,
+                reader: (path, _, _) =>
+                {
+                    attempts++;
+                    throw new FileNotFoundException("Missing file", path);
+                }));
+
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public async Task ReadFileDeltaWithRetryAsync_WhenDirectoryNotFoundException_DoesNotRetry()
+    {
+        int attempts = 0;
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() =>
+            FileIoRetryHelper.ReadFileDeltaWithRetryAsync(
+                "missing_dir/file.txt",
+                fromOffset: 0,
+                maxRetries: 5,
+                delayMs: 30_000,
+                reader: (_, _, _) =>
+                {
+                    attempts++;
+                    throw new DirectoryNotFoundException("Missing directory");
+                }));
+
+        Assert.Equal(1, attempts);
+    }
+
+    [Fact]
+    public void IsUnityRunning_WhenIdentityFileMatchesOwnedProcess_ReadsIdentityStoreOnlyOnce()
+    {
+        string projectRoot = Path.Combine(Path.GetTempPath(), "unity_pm_test_single_read_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(projectRoot, "Temp"));
+
+        try
+        {
+            var resolver = new UnityPathResolver(projectRoot);
+            using Process currentProcess = Process.GetCurrentProcess();
+            string executablePath = currentProcess.MainModule?.FileName ?? throw new InvalidOperationException();
+
+            var backingStore = new FileUnityProcessIdentityStore(resolver.PidFile);
+            backingStore.Write(currentProcess, executablePath, projectRoot);
+            var countingStore = new CountingIdentityStore(backingStore);
+
+            var manager = new UnityProcessManager(
+                resolver,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<UnityProcessManager>.Instance,
+                socketTransport: null,
+                logScanner: null,
+                executableLocator: null,
+                processIdentityStore: countingStore);
+
+            bool running = manager.IsUnityRunning(out int? pid);
+
+            Assert.True(running);
+            Assert.Equal(currentProcess.Id, pid);
+            Assert.Equal(1, countingStore.TryReadCount);
+        }
+        finally
+        {
+            try { Directory.Delete(projectRoot, recursive: true); } catch { }
+        }
     }
 
     [Fact]
@@ -3363,5 +3513,34 @@ public class UnityProcessManagerTests
 
         public Task<string?> SendCommandAsync(int port, string projectRoot, string command, int timeoutSeconds, CancellationToken cancellationToken) =>
             Task.FromResult<string?>(_isReady() ? "READY" : null);
+    }
+
+    private sealed class CountingIdentityStore : IUnityProcessIdentityStore
+    {
+        private readonly IUnityProcessIdentityStore _inner;
+
+        public int TryReadCount { get; private set; }
+
+        public CountingIdentityStore(IUnityProcessIdentityStore inner)
+        {
+            _inner = inner;
+        }
+
+        public string FilePath => _inner.FilePath;
+
+        public bool TryRead(out UnityProcessIdentityRecord identity)
+        {
+            TryReadCount++;
+            return _inner.TryRead(out identity);
+        }
+
+        public void Write(Process process, string executablePath, string projectRoot, string mode = "GUI") =>
+            _inner.Write(process, executablePath, projectRoot, mode);
+
+        public bool Matches(Process process, UnityProcessIdentityRecord identity, string projectRoot) =>
+            _inner.Matches(process, identity, projectRoot);
+
+        public bool TryGetOwnedProcess(int processId, string projectRoot, out Process? process) =>
+            _inner.TryGetOwnedProcess(processId, projectRoot, out process);
     }
 }

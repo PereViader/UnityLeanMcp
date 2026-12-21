@@ -49,6 +49,11 @@ internal sealed class FileUnityProcessIdentityStore : IUnityProcessIdentityStore
     public bool TryRead(out UnityProcessIdentityRecord identity)
     {
         identity = new UnityProcessIdentityRecord();
+        if (!File.Exists(FilePath))
+        {
+            return false;
+        }
+
         try
         {
             string json = FileIoRetryHelper.ReadFileWithRetry(FilePath, maxRetries: ReadRetries, delayMs: ReadRetryDelayMilliseconds);
