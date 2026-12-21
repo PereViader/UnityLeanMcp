@@ -489,11 +489,11 @@ namespace UnityLeanMcp
             StopActiveRunMonitoring(runId);
             DeleteRunningStateIfOwned(runId);
             ClearCachedRunState();
+            BeginTestRunnerCleanupDrain();
             UnityCommandGate.Complete(runId);
             s_CurrentTestJobGuid = null;
             if (s_Callbacks != null)
                 s_Callbacks.Reset();
-            BeginTestRunnerCleanupDrain();
         }
     }
 }

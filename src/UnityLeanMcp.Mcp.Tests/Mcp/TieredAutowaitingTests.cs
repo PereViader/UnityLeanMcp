@@ -736,6 +736,55 @@ public class TieredAutowaitingTests
         }
     }
 
+    [Fact]
+    public async Task RefreshAsync_DuringTestRunnerCleanupDrain_WaitsOnPollRefreshWithoutRepeatedRejectedDispatches()
+    {
+        int refreshAttempts = 0;
+        int barePollRefreshCalls = 0;
+        bool cleanupDraining = true;
+
+        await using var server = await MockUnityServer.StartAsync((srv, line) =>
+        {
+            if (line == "POLL_REFRESH")
+            {
+                barePollRefreshCalls++;
+                if (barePollRefreshCalls >= 4)
+                {
+                    cleanupDraining = false;
+                    return "READY";
+                }
+                return "BUSY test";
+            }
+
+            if (line.StartsWith("REFRESH ", StringComparison.Ordinal))
+            {
+                refreshAttempts++;
+                if (cleanupDraining)
+                {
+                    return "BUSY test";
+                }
+
+                string opId = line.Split(' ')[1];
+                srv.WriteRefreshResult(opId, success: true);
+                return "REFRESHING";
+            }
+
+            if (line.StartsWith("POLL_REFRESH ", StringComparison.Ordinal))
+            {
+                return "READY";
+            }
+
+            return null;
+        }, new UnityClientOptions(PollIntervalMs: 1));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var result = await server.Client.RefreshAsync(isRecompile: false, progress: null, cancellationToken: cts.Token);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, refreshAttempts);
+        Assert.Equal(4, barePollRefreshCalls);
+    }
+
     private sealed class SyncProgress(Action<ProgressNotificationValue> onReport) : IProgress<ProgressNotificationValue>
     {
         public void Report(ProgressNotificationValue value) => onReport(value);

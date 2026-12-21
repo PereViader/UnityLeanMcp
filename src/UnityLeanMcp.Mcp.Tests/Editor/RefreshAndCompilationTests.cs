@@ -672,5 +672,173 @@ namespace UnityLeanMcp.Mcp.Tests
                 UnityCommandGate.ForceReset();
             }
         }
+
+        [Fact]
+        public void PollRefreshHandler_WhenTestRunnerCleanupDraining_ReturnsBusyTestFromWorkerUntilCleared()
+        {
+            UnityCommandGate.ForceReset();
+            EditorWakeUpScheduler.TickActionOverride = () => { };
+            EditorWakeUpScheduler.PulseIntervalMs = 5000;
+            EditorWakeUpScheduler.EnsureInitialized();
+            UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.ActiveStateKnown = true;
+            UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.Active = false;
+
+            try
+            {
+                Assert.Equal(BeginGateResult.Started,
+                    UnityCommandGate.TryBegin(OperationKinds.Test, "cleanup-drain-test-op", OperationStatus.Running, out _));
+
+                UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.Active = true;
+                RunTestsHandler.CleanupTestRun("cleanup-drain-test-op");
+
+                Assert.Null(UnityCommandGate.ReadSnapshot());
+                Assert.True(EditorWakeUpScheduler.IsTestRunnerCleanupDraining);
+
+                // Verify worker-thread safety: bare POLL_REFRESH reads only managed volatile state.
+                string? workerResponse = null;
+                Exception? workerException = null;
+                var worker = new System.Threading.Thread(() =>
+                {
+                    try
+                    {
+                        var handler = new PollRefreshHandler();
+                        using var stream = new MemoryStream();
+                        using var writer = new StreamWriter(stream) { AutoFlush = true };
+                        handler.Handle("", writer);
+                        workerResponse = Encoding.UTF8.GetString(stream.ToArray()).Trim();
+                    }
+                    catch (Exception ex)
+                    {
+                        workerException = ex;
+                    }
+                });
+                worker.Start();
+                worker.Join();
+
+                Assert.Null(workerException);
+                Assert.Equal("BUSY test", workerResponse);
+
+                // Once Test Runner finishes cleanup and Editor update observes inactivity, bare POLL_REFRESH returns READY.
+                UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.Active = false;
+                UnityEditor.EditorApplication.Tick();
+
+                Assert.False(EditorWakeUpScheduler.IsTestRunnerCleanupDraining);
+                var pollHandler = new PollRefreshHandler();
+                using (var stream = new MemoryStream())
+                using (var writer = new StreamWriter(stream) { AutoFlush = true })
+                {
+                    pollHandler.Handle("", writer);
+                    Assert.Equal("READY", Encoding.UTF8.GetString(stream.ToArray()).Trim());
+                }
+            }
+            finally
+            {
+                RunTestsHandler.StopTestRunnerCleanupDrain();
+                UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.Active = false;
+                UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.ActiveStateKnown = true;
+                EditorWakeUpScheduler.Shutdown();
+                EditorWakeUpScheduler.TickActionOverride = null!;
+                EditorWakeUpScheduler.PulseIntervalMs = EditorWakeUpScheduler.DefaultPulseIntervalMs;
+                UnityCommandGate.ForceReset();
+            }
+        }
+
+        [Fact]
+        public void PollRefreshHandler_WhenCleanupDrainingClearedByShutdownOrStop_ReturnsReady()
+        {
+            UnityCommandGate.ForceReset();
+            EditorWakeUpScheduler.TickActionOverride = () => { };
+            EditorWakeUpScheduler.PulseIntervalMs = 5000;
+            EditorWakeUpScheduler.EnsureInitialized();
+            UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.ActiveStateKnown = true;
+            UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.Active = true;
+
+            try
+            {
+                var handler = new PollRefreshHandler();
+
+                // 1. Domain reload / Editor shutdown clears cleanup-drain flag via EditorWakeUpScheduler.Shutdown().
+                RunTestsHandler.BeginTestRunnerCleanupDrain();
+                Assert.True(EditorWakeUpScheduler.IsTestRunnerCleanupDraining);
+                Assert.Equal("BUSY test", InvokePollRefresh(handler, ""));
+
+                EditorWakeUpScheduler.Shutdown();
+                Assert.False(EditorWakeUpScheduler.IsTestRunnerCleanupDraining);
+                Assert.Equal("READY", InvokePollRefresh(handler, ""));
+
+                // 2. Explicit StopTestRunnerCleanupDrain() clears cleanup-drain flag.
+                EditorWakeUpScheduler.EnsureInitialized();
+                RunTestsHandler.BeginTestRunnerCleanupDrain();
+                Assert.Equal("BUSY test", InvokePollRefresh(handler, ""));
+
+                RunTestsHandler.StopTestRunnerCleanupDrain();
+                Assert.False(EditorWakeUpScheduler.IsTestRunnerCleanupDraining);
+                Assert.Equal("READY", InvokePollRefresh(handler, ""));
+            }
+            finally
+            {
+                RunTestsHandler.StopTestRunnerCleanupDrain();
+                UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.Active = false;
+                UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.ActiveStateKnown = true;
+                EditorWakeUpScheduler.Shutdown();
+                EditorWakeUpScheduler.TickActionOverride = null!;
+                EditorWakeUpScheduler.PulseIntervalMs = EditorWakeUpScheduler.DefaultPulseIntervalMs;
+                UnityCommandGate.ForceReset();
+            }
+        }
+
+        [Fact]
+        public void PollRefreshHandler_WhenTestRunnerCleanupDraining_PreservesCorrelatedPollBehavior()
+        {
+            const string completedOpId = "completed-refresh-during-drain";
+            string completedResultFile = UnityLeanMcpPaths.GetRefreshResultFile(completedOpId);
+            string? dir = Path.GetDirectoryName(completedResultFile);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            UnityCommandGate.ForceReset();
+            EditorWakeUpScheduler.TickActionOverride = () => { };
+            EditorWakeUpScheduler.PulseIntervalMs = 5000;
+            EditorWakeUpScheduler.EnsureInitialized();
+            UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.ActiveStateKnown = true;
+            UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.Active = true;
+
+            try
+            {
+                RunTestsHandler.BeginTestRunnerCleanupDrain();
+                Assert.True(EditorWakeUpScheduler.IsTestRunnerCleanupDraining);
+
+                var handler = new PollRefreshHandler();
+
+                // Bare poll reports BUSY test during cleanup drain.
+                Assert.Equal("BUSY test", InvokePollRefresh(handler, ""));
+
+                // Correlated poll for an unknown operation ID still returns IDLE.
+                Assert.Equal("IDLE", InvokePollRefresh(handler, "unknown-refresh-op-id"));
+
+                // Correlated poll for a completed refresh result file still returns READY.
+                File.WriteAllText(completedResultFile,
+                    $"{{\"operationId\":\"{completedOpId}\",\"success\":true,\"interrupted\":false,\"message\":\"\"}}");
+                Assert.Equal("READY", InvokePollRefresh(handler, completedOpId));
+            }
+            finally
+            {
+                try { if (File.Exists(completedResultFile)) File.Delete(completedResultFile); } catch { }
+                RunTestsHandler.StopTestRunnerCleanupDrain();
+                UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.Active = false;
+                UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.ActiveStateKnown = true;
+                EditorWakeUpScheduler.Shutdown();
+                EditorWakeUpScheduler.TickActionOverride = null!;
+                EditorWakeUpScheduler.PulseIntervalMs = EditorWakeUpScheduler.DefaultPulseIntervalMs;
+                UnityCommandGate.ForceReset();
+            }
+        }
+
+        private static string InvokePollRefresh(PollRefreshHandler handler, string payload)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new StreamWriter(stream) { AutoFlush = true };
+            handler.Handle(payload, writer);
+            return Encoding.UTF8.GetString(stream.ToArray()).Trim();
+        }
     }
 }
