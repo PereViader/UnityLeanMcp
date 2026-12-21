@@ -765,7 +765,7 @@ namespace UnityLeanMcp
             if (property == null) return false;
 #if UNITY_6000_3_OR_NEWER
             var entityId = property.objectReferenceEntityIdValue;
-            if (entityId.Equals(default)) return false;
+            if (entityId.Equals(default(EntityId))) return false;
             idLabel = entityId.ToString();
             return true;
 #else
