@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using UnityEditor;
 using UnityEngine;
 using UnityLeanMcp;
@@ -973,5 +974,187 @@ public sealed class UnityInspectObjectAndAssetTests : IDisposable
         Assert.Contains("Assets/Ref_g2.prefab", result);
         Assert.Contains("... (truncated: maximum item count reached)", result);
         Assert.DoesNotContain("Assets/Ref_g3.prefab", result);
+    }
+
+    [Fact]
+    public void Dependencies_And_Referencers_WhenGuidExists_AvoidEagerLoadMainAssetAtPath()
+    {
+        int loadMainCalls = 0;
+        AssetDatabase.AssetPathToGUIDFunc = path => path == "Assets/Prefabs/Heavy.prefab" ? "guid_heavy_prefab" : "";
+        AssetDatabase.LoadMainAssetAtPathFunc = _ =>
+        {
+            loadMainCalls++;
+            return new UnityEngine.Object { name = "Heavy" };
+        };
+        AssetDatabase.GetDependenciesFunc = (path, recursive) => new[] { "Assets/Materials/Shared.mat" };
+        AssetDatabase.FindAssetsInFoldersFunc = (filter, folders) => new[] { "g_scene" };
+        AssetDatabase.GUIDToAssetPathFunc = _ => "Assets/Scenes/Main.unity";
+        AssetDatabase.GetMainAssetTypeAtPathFunc = _ => typeof(UnityEngine.Object);
+
+        string depResult = Inspect.Dependencies("Assets/Prefabs/Heavy.prefab");
+        Assert.Contains("Dependencies found (1):", depResult);
+        Assert.Equal(0, loadMainCalls);
+
+        AssetDatabase.GetDependenciesFunc = (path, recursive) =>
+            path == "Assets/Scenes/Main.unity" ? new[] { "Assets/Prefabs/Heavy.prefab" } : Array.Empty<string>();
+
+        string refResult = Inspect.Referencers("Assets/Prefabs/Heavy.prefab", searchFolder: "Assets");
+        Assert.Contains("Referencers found (1):", refResult);
+        Assert.Contains("Assets/Scenes/Main.unity", refResult);
+        Assert.Equal(0, loadMainCalls);
+    }
+
+    [Fact]
+    public void TryResolveAssetPath_WhenGuidIsEmpty_FallsBackToLoadMainAssetAtPath()
+    {
+        int loadMainCalls = 0;
+        AssetDatabase.AssetPathToGUIDFunc = _ => "";
+        AssetDatabase.LoadMainAssetAtPathFunc = path =>
+        {
+            loadMainCalls++;
+            return path == "Assets/Virtual/Fallback.asset" ? new UnityEngine.Object { name = "Fallback" } : null;
+        };
+        AssetDatabase.GetDependenciesFunc = (path, recursive) => new[] { "Assets/Materials/Dep.mat" };
+        AssetDatabase.GetMainAssetTypeAtPathFunc = _ => typeof(UnityEngine.Material);
+
+        string foundResult = Inspect.Dependencies("Assets/Virtual/Fallback.asset");
+        Assert.Contains("Dependencies found (1):", foundResult);
+        Assert.Equal(1, loadMainCalls);
+
+        string missingResult = Inspect.Dependencies("Assets/Virtual/DoesNotExist.asset");
+        Assert.Equal("(Asset not found at path: \"Assets/Virtual/DoesNotExist.asset\")", missingResult);
+        Assert.Equal(2, loadMainCalls);
+    }
+
+    [Fact]
+    public void Referencers_SkipsPureLeafExtensions_BeforeIsValidFolderAndGetDependencies()
+    {
+        var pathsByGuid = new Dictionary<string, string>
+        {
+            ["g_cs"] = "Assets/Scripts/Player.cs",
+            ["g_cs_upper"] = "Assets/Scripts/Enemy.CS",
+            ["g_png"] = "Assets/Textures/Hero.png",
+            ["g_jpg"] = "Assets/Textures/Bg.JPG",
+            ["g_wav"] = "Assets/Audio/Jump.wav",
+            ["g_mp3"] = "Assets/Audio/Theme.mp3",
+            ["g_ogg"] = "Assets/Audio/Click.ogg",
+            ["g_txt"] = "Assets/Data/Notes.txt",
+            ["g_json"] = "Assets/Data/Config.json",
+            ["g_bytes"] = "Assets/Data/Blob.bytes",
+            ["g_ttf"] = "Assets/Fonts/Main.ttf",
+            ["g_otf"] = "Assets/Fonts/Title.otf",
+            ["g_prefab"] = "Assets/Prefabs/Hero.prefab"
+        };
+
+        var folderCheckedPaths = new List<string>();
+        var depsCheckedPaths = new List<string>();
+
+        AssetDatabase.FindAssetsInFoldersFunc = (filter, folders) => new List<string>(pathsByGuid.Keys).ToArray();
+        AssetDatabase.GUIDToAssetPathFunc = guid => pathsByGuid.TryGetValue(guid, out string? p) ? p : "";
+        AssetDatabase.IsValidFolderFunc = path =>
+        {
+            if (path != "Assets")
+            {
+                folderCheckedPaths.Add(path);
+            }
+            return path == "Assets";
+        };
+        AssetDatabase.GetDependenciesFunc = (path, recursive) =>
+        {
+            depsCheckedPaths.Add(path);
+            return path == "Assets/Prefabs/Hero.prefab" ? new[] { "Assets/Materials/Target.mat" } : Array.Empty<string>();
+        };
+        AssetDatabase.GetMainAssetTypeAtPathFunc = _ => typeof(GameObject);
+
+        string result = Inspect.Referencers("Assets/Materials/Target.mat", searchFolder: "Assets");
+
+        Assert.Contains("Referencers found (1):", result);
+        Assert.Contains("Assets/Prefabs/Hero.prefab [GameObject]", result);
+        Assert.Single(folderCheckedPaths);
+        Assert.Equal("Assets/Prefabs/Hero.prefab", folderCheckedPaths[0]);
+        Assert.Single(depsCheckedPaths);
+        Assert.Equal("Assets/Prefabs/Hero.prefab", depsCheckedPaths[0]);
+    }
+
+    [Fact]
+    public void Referencers_NeverSkipsReferenceCapableAssetExtensions_OrDotNamedParentFolders()
+    {
+        string[] candidatePaths =
+        {
+            "Assets/A.prefab",
+            "Assets/B.unity",
+            "Assets/C.mat",
+            "Assets/D.asset",
+            "Assets/E.controller",
+            "Assets/F.overrideController",
+            "Assets/G.playable",
+            "Assets/H.anim",
+            "Assets/I.fbx",
+            "Assets/J.shader",
+            "Assets/K.shadergraph",
+            "Assets/L.uxml",
+            "Assets/M.uss",
+            "Assets/N.asmdef",
+            "Assets/O.renderTexture",
+            "Assets/P.psd",
+            "Assets/Folder.png/Q.prefab"
+        };
+
+        var pathsByGuid = new Dictionary<string, string>();
+        for (int i = 0; i < candidatePaths.Length; i++)
+        {
+            pathsByGuid[$"g_{i}"] = candidatePaths[i];
+        }
+
+        var depsChecked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        AssetDatabase.FindAssetsInFoldersFunc = (filter, folders) => new List<string>(pathsByGuid.Keys).ToArray();
+        AssetDatabase.GUIDToAssetPathFunc = guid => pathsByGuid[guid];
+        AssetDatabase.GetDependenciesFunc = (path, recursive) =>
+        {
+            depsChecked.Add(path);
+            return new[] { "Assets/Target.mat" };
+        };
+        AssetDatabase.GetMainAssetTypeAtPathFunc = _ => typeof(UnityEngine.Object);
+
+        string result = Inspect.Referencers("Assets/Target.mat", searchFolder: "Assets", maxItems: 50);
+
+        Assert.Contains($"Referencers found ({candidatePaths.Length}):", result);
+        foreach (string path in candidatePaths)
+        {
+            Assert.Contains(path, depsChecked);
+            Assert.Contains(path, result);
+        }
+    }
+
+    [Fact]
+    public void Referencers_HonorsActiveOperationCancellationToken()
+    {
+        const string opId = "referencers_cancel_op";
+        OperationExecutionEngine.RegisterActiveOperation(opId, isCancelable: true);
+        try
+        {
+            int scanned = 0;
+            AssetDatabase.FindAssetsInFoldersFunc = (filter, folders) => new[] { "g1", "g2", "g3", "g4", "g5" };
+            AssetDatabase.GUIDToAssetPathFunc = guid => $"Assets/Prefabs/Item_{guid}.prefab";
+            AssetDatabase.GetDependenciesFunc = (path, recursive) =>
+            {
+                scanned++;
+                if (scanned == 2)
+                {
+                    OperationExecutionEngine.TryCancel(opId);
+                }
+                return Array.Empty<string>();
+            };
+
+            Assert.Throws<OperationCanceledException>(() =>
+                Inspect.Referencers("Assets/Materials/Target.mat", searchFolder: "Assets"));
+            Assert.Equal(2, scanned);
+        }
+        finally
+        {
+            OperationExecutionEngine.FinishOperation(opId, OperationKinds.Eval, string.Empty, true, string.Empty, 0, null);
+        }
+
+        Assert.Equal(CancellationToken.None, OperationExecutionEngine.GetActiveOperationToken());
     }
 }
