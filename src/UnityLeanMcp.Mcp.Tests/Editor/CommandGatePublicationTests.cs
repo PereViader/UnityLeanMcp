@@ -34,12 +34,21 @@ public sealed class CommandGatePublicationTests : IDisposable
         var handler = new CompilationProbe(kind);
         using var stream = new MemoryStream();
         using var writer = new BrokenAcknowledgementWriter(stream);
-        // The network writer fails after admission. The real handler still owns
-        // the operation and must trigger its backing work exactly once.
+        // The network writer fails after admission. The real handler still runs
+        // its backing work exactly once: a clean refresh settles immediately to
+        // its correlated result, while a recompile remains owned until settled.
         try { handler.Handle(operationId, writer); }
         catch (IOException) { }
         Assert.Equal(1, handler.Executions);
-        Assert.True(UnityCommandGate.IsOwnedBy(operationId, kind));
+        if (kind == OperationKinds.Refresh)
+        {
+            Assert.True(File.Exists(UnityLeanMcpPaths.GetRefreshResultFile(operationId)));
+            Assert.Null(UnityCommandGate.ReadSnapshot());
+        }
+        else
+        {
+            Assert.True(UnityCommandGate.IsOwnedBy(operationId, kind));
+        }
     }
 
     [Theory]

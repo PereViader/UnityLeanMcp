@@ -840,5 +840,384 @@ namespace UnityLeanMcp.Mcp.Tests
             handler.Handle(payload, writer);
             return Encoding.UTF8.GetString(stream.ToArray()).Trim();
         }
+
+        private sealed class TestCompilationHandler : CompilationCommandHandlerBase
+        {
+            private readonly string _kind;
+            private readonly Action _execute;
+
+            public TestCompilationHandler(string kind, Action execute)
+            {
+                _kind = kind;
+                _execute = execute;
+            }
+
+            protected override string OperationKind => _kind;
+            protected override string StatusWord => _kind == OperationKinds.Refresh ? "REFRESHING" : "RECOMPILING";
+            protected override void ExecuteCompilation() => _execute();
+        }
+
+        [Fact]
+        public void OnAssemblyCompilationFinished_SkipsSessionStateAndDiskIO_WhenDiagnosticsUnchanged_AndPersistsWhenChanged()
+        {
+            const string key = UnityLeanMcpCompilationTracker.AssemblyDiagnosticsKey;
+            string previousSession = UnityEditor.SessionState.GetString(key, "")!;
+            var onAssemblyFinished = typeof(UnityLeanMcpCompilationTracker).GetMethod("OnAssemblyCompilationFinished",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var diagnostics = (Dictionary<string, List<string>>)typeof(UnityLeanMcpCompilationTracker).GetField("s_AssemblyDiagnostics",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+            var previousMap = new Dictionary<string, List<string>>(diagnostics);
+            var previousWriteHook = UnityCommandGate.WriteAtomicHook;
+            UnityCommandGate.ForceReset();
+            RefreshErrorLogCapture.Clear();
+
+            try
+            {
+                diagnostics.Clear();
+                UnityEditor.SessionState.SetString(key, "");
+                int atomicWrites = 0;
+                UnityCommandGate.WriteAtomicHook = (_, _, _) => atomicWrites++;
+
+                // 1. Clean assembly with no prior entry: zero SessionState writes, zero disk writes.
+                int setBefore = UnityEditor.SessionState.SetStringCount;
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-Clean-1", Array.Empty<UnityEditor.Compilation.CompilerMessage>() });
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-InfoOnly", new[] { new UnityEditor.Compilation.CompilerMessage
+                {
+                    message = "info message",
+                    file = "Assets/Info.cs", line = 1, column = 1,
+                    type = UnityEditor.Compilation.CompilerMessageType.Info
+                } } });
+                Assert.Equal(setBefore, UnityEditor.SessionState.SetStringCount);
+                Assert.Equal(0, atomicWrites);
+
+                // 2. Assembly with warning: persists to SessionState and writes diagnostics snapshot once.
+                var warningV1 = new[] { new UnityEditor.Compilation.CompilerMessage
+                {
+                    message = "CS0219: unused variable",
+                    file = "Assets/Warn.cs", line = 10, column = 5,
+                    type = UnityEditor.Compilation.CompilerMessageType.Warning
+                } };
+                setBefore = UnityEditor.SessionState.SetStringCount;
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-Warn", warningV1 });
+                Assert.Equal(setBefore + 1, UnityEditor.SessionState.SetStringCount);
+                Assert.Equal(1, atomicWrites);
+
+                // 3. Re-emitting identical warning and compiling other clean assemblies: zero extra I/O.
+                setBefore = UnityEditor.SessionState.SetStringCount;
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-Warn", warningV1 });
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-Clean-2", Array.Empty<UnityEditor.Compilation.CompilerMessage>() });
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-Clean-3", Array.Empty<UnityEditor.Compilation.CompilerMessage>() });
+                Assert.Equal(setBefore, UnityEditor.SessionState.SetStringCount);
+                Assert.Equal(1, atomicWrites);
+
+                // 4. Changed warning on Assembly-Warn: persists and writes.
+                var warningV2 = new[] { new UnityEditor.Compilation.CompilerMessage
+                {
+                    message = "CS0168: declared but never used",
+                    file = "Assets/Warn.cs", line = 12, column = 5,
+                    type = UnityEditor.Compilation.CompilerMessageType.Warning
+                } };
+                setBefore = UnityEditor.SessionState.SetStringCount;
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-Warn", warningV2 });
+                Assert.Equal(setBefore + 1, UnityEditor.SessionState.SetStringCount);
+                Assert.Equal(2, atomicWrites);
+
+                // 5. Clearing warning on Assembly-Warn (Remove returns true): persists removal to SessionState.
+                setBefore = UnityEditor.SessionState.SetStringCount;
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-Warn", Array.Empty<UnityEditor.Compilation.CompilerMessage>() });
+                Assert.Equal(setBefore + 1, UnityEditor.SessionState.SetStringCount);
+                Assert.False(diagnostics.ContainsKey("Assembly-Warn"));
+                Assert.DoesNotContain("Warn.cs", UnityEditor.SessionState.GetString(key, "")!);
+
+                // 6. Second clean compile of Assembly-Warn after removal: zero extra I/O.
+                setBefore = UnityEditor.SessionState.SetStringCount;
+                onAssemblyFinished.Invoke(null, new object[] { "Assembly-Warn", Array.Empty<UnityEditor.Compilation.CompilerMessage>() });
+                Assert.Equal(setBefore, UnityEditor.SessionState.SetStringCount);
+            }
+            finally
+            {
+                UnityCommandGate.WriteAtomicHook = previousWriteHook;
+                UnityEditor.SessionState.SetString(key, previousSession);
+                diagnostics.Clear();
+                foreach (var entry in previousMap) diagnostics.Add(entry.Key, entry.Value);
+                UnityCommandGate.ForceReset();
+            }
+        }
+
+        [Fact]
+        public void ObserveOperationUntilSettled_SettlesImmediatelyForCleanExecutedRefresh_AfterDomainLoadOrNonScriptProjectChanged()
+        {
+            var onProjectChanged = typeof(UnityLeanMcpCompilationTracker).GetMethod("OnProjectChanged",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            UnityCommandGate.ForceReset();
+            RefreshErrorLogCapture.Clear();
+
+            try
+            {
+                var handler = new TestCompilationHandler(OperationKinds.Refresh, () => { });
+
+                // Case 1: Initial domain load (RefreshRequired == true), ExecuteCompilation observes zero activity.
+                UnityLeanMcpCompilationTracker.RefreshRequired = true;
+                string opAfterLoad = "clean-refresh-after-load";
+                string fileAfterLoad = UnityLeanMcpPaths.GetRefreshResultFile(opAfterLoad);
+                if (File.Exists(fileAfterLoad)) File.Delete(fileAfterLoad);
+
+                using (var ms = new MemoryStream())
+                using (var writer = new StreamWriter(ms) { AutoFlush = true })
+                {
+                    handler.Handle(opAfterLoad, writer);
+                }
+
+                Assert.True(File.Exists(fileAfterLoad));
+                Assert.Null(UnityCommandGate.ReadSnapshot());
+                Assert.False(UnityLeanMcpCompilationTracker.RefreshRequired);
+                File.Delete(fileAfterLoad);
+
+                // Case 2: Non-script projectChanged fired before refresh, ExecuteCompilation observes zero activity.
+                onProjectChanged.Invoke(null, null);
+                Assert.True(UnityLeanMcpCompilationTracker.RefreshRequired);
+
+                string opAfterNonScript = "clean-refresh-after-nonscript";
+                string fileAfterNonScript = UnityLeanMcpPaths.GetRefreshResultFile(opAfterNonScript);
+                if (File.Exists(fileAfterNonScript)) File.Delete(fileAfterNonScript);
+
+                using (var ms = new MemoryStream())
+                using (var writer = new StreamWriter(ms) { AutoFlush = true })
+                {
+                    handler.Handle(opAfterNonScript, writer);
+                }
+
+                Assert.True(File.Exists(fileAfterNonScript));
+                Assert.Null(UnityCommandGate.ReadSnapshot());
+                Assert.False(UnityLeanMcpCompilationTracker.RefreshRequired);
+                File.Delete(fileAfterNonScript);
+            }
+            finally
+            {
+                UnityLeanMcpCompilationTracker.RefreshRequired = true;
+                RefreshErrorLogCapture.Clear();
+                UnityCommandGate.ForceReset();
+            }
+        }
+
+        [Fact]
+        public void ObserveOperationUntilSettled_KeepsMultiTickSettlement_WhenActivityObservedDuringRefreshOrRecompile()
+        {
+            var onProjectChanged = typeof(UnityLeanMcpCompilationTracker).GetMethod("OnProjectChanged",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var onCompilationStarted = typeof(UnityLeanMcpCompilationTracker).GetMethod("OnCompilationStarted",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var onCompilationFinished = typeof(UnityLeanMcpCompilationTracker).GetMethod("OnCompilationFinished",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            UnityCommandGate.ForceReset();
+            RefreshErrorLogCapture.Clear();
+
+            try
+            {
+                // Case 1: Refresh where projectChanged fires during ExecuteCompilation -> must wait 5 ticks.
+                string opDirtyRefresh = "dirty-refresh-project-changed";
+                string fileDirtyRefresh = UnityLeanMcpPaths.GetRefreshResultFile(opDirtyRefresh);
+                if (File.Exists(fileDirtyRefresh)) File.Delete(fileDirtyRefresh);
+
+                var dirtyRefreshHandler = new TestCompilationHandler(OperationKinds.Refresh, () => onProjectChanged.Invoke(null, null));
+                using (var ms = new MemoryStream())
+                using (var writer = new StreamWriter(ms) { AutoFlush = true })
+                {
+                    dirtyRefreshHandler.Handle(opDirtyRefresh, writer);
+                }
+
+                Assert.False(File.Exists(fileDirtyRefresh));
+                for (int i = 0; i < 3; i++)
+                {
+                    UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                    Assert.False(File.Exists(fileDirtyRefresh));
+                }
+                UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                Assert.True(File.Exists(fileDirtyRefresh));
+                File.Delete(fileDirtyRefresh);
+
+                // Case 2: Refresh where compilation starts & finishes during ExecuteCompilation -> must wait 5 ticks.
+                string opCompiledRefresh = "dirty-refresh-compiled";
+                string fileCompiledRefresh = UnityLeanMcpPaths.GetRefreshResultFile(opCompiledRefresh);
+                if (File.Exists(fileCompiledRefresh)) File.Delete(fileCompiledRefresh);
+
+                var compiledRefreshHandler = new TestCompilationHandler(OperationKinds.Refresh, () =>
+                {
+                    onCompilationStarted.Invoke(null, new object?[] { null });
+                    onCompilationFinished.Invoke(null, new object?[] { null });
+                });
+                using (var ms = new MemoryStream())
+                using (var writer = new StreamWriter(ms) { AutoFlush = true })
+                {
+                    compiledRefreshHandler.Handle(opCompiledRefresh, writer);
+                }
+
+                Assert.False(File.Exists(fileCompiledRefresh));
+                for (int i = 0; i < 3; i++)
+                {
+                    UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                    Assert.False(File.Exists(fileCompiledRefresh));
+                }
+                UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                Assert.True(File.Exists(fileCompiledRefresh));
+                File.Delete(fileCompiledRefresh);
+
+                // Case 3: Recompile (clean: true) -> must still wait 5 ticks before reload/compilation starts.
+                string opRecompile = "dirty-recompile-wait";
+                string fileRecompile = UnityLeanMcpPaths.GetRefreshResultFile(opRecompile);
+                if (File.Exists(fileRecompile)) File.Delete(fileRecompile);
+
+                var recompileHandler = new TestCompilationHandler(OperationKinds.Recompile, () => { });
+                using (var ms = new MemoryStream())
+                using (var writer = new StreamWriter(ms) { AutoFlush = true })
+                {
+                    recompileHandler.Handle(opRecompile, writer);
+                }
+
+                Assert.False(File.Exists(fileRecompile));
+                for (int i = 0; i < 3; i++)
+                {
+                    UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                    Assert.False(File.Exists(fileRecompile));
+                }
+                UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                Assert.True(File.Exists(fileRecompile));
+                File.Delete(fileRecompile);
+            }
+            finally
+            {
+                UnityLeanMcpCompilationTracker.IsCompiling = false;
+                UnityLeanMcpCompilationTracker.CompilationFinished = false;
+                UnityLeanMcpCompilationTracker.RefreshRequired = true;
+                RefreshErrorLogCapture.Clear();
+                UnityCommandGate.ForceReset();
+            }
+        }
+
+        [Theory]
+        [InlineData(OperationKinds.Refresh)]
+        [InlineData(OperationKinds.Recompile)]
+        public void ObserveOperationUntilSettled_PostReloadRecovery_SettlesOnFirstIdleTickUnlessNewActivityOccurs(string kind)
+        {
+            var onProjectChanged = typeof(UnityLeanMcpCompilationTracker).GetMethod("OnProjectChanged",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var initMainThread = typeof(UnityLeanMcpCompilationTracker).GetMethod("InitializeMainThread",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            UnityCommandGate.ForceReset();
+            RefreshErrorLogCapture.Clear();
+
+            try
+            {
+                // Case 1: Post-reload recovery with no new activity in the new domain -> settles on tick 1.
+                initMainThread.Invoke(null, null);
+                Assert.True(UnityLeanMcpCompilationTracker.RefreshRequired);
+
+                string opCleanReload = $"post-reload-clean-{kind}";
+                string fileCleanReload = UnityLeanMcpPaths.GetRefreshResultFile(opCleanReload);
+                if (File.Exists(fileCleanReload)) File.Delete(fileCleanReload);
+
+                Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(kind, opCleanReload, OperationStatus.Reloading, out _));
+                UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                Assert.True(File.Exists(fileCleanReload));
+                Assert.Null(UnityCommandGate.ReadSnapshot());
+                Assert.False(UnityLeanMcpCompilationTracker.RefreshRequired);
+                File.Delete(fileCleanReload);
+
+                // Case 2: Post-reload recovery where projectChanged fires in the new domain -> must wait 5 ticks.
+                initMainThread.Invoke(null, null);
+                onProjectChanged.Invoke(null, null);
+
+                string opDirtyReload = $"post-reload-dirty-{kind}";
+                string fileDirtyReload = UnityLeanMcpPaths.GetRefreshResultFile(opDirtyReload);
+                if (File.Exists(fileDirtyReload)) File.Delete(fileDirtyReload);
+
+                Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(kind, opDirtyReload, OperationStatus.Reloading, out _));
+                for (int i = 0; i < 4; i++)
+                {
+                    UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                    Assert.False(File.Exists(fileDirtyReload));
+                }
+                UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                Assert.True(File.Exists(fileDirtyReload));
+                File.Delete(fileDirtyReload);
+
+                // Case 3: Post-reload recovery where Unity starts compiling again -> transitions to WaitingForUnity and waits 5 idle ticks.
+                initMainThread.Invoke(null, null);
+                string opSecondCompile = $"post-reload-recompile-{kind}";
+                string fileSecondCompile = UnityLeanMcpPaths.GetRefreshResultFile(opSecondCompile);
+                if (File.Exists(fileSecondCompile)) File.Delete(fileSecondCompile);
+
+                Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(kind, opSecondCompile, OperationStatus.Reloading, out _));
+                UnityEditor.EditorApplication.isCompiling = true;
+                UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                Assert.Equal(OperationStatus.WaitingForUnity, UnityCommandGate.ReadSnapshot()?.Status);
+
+                UnityEditor.EditorApplication.isCompiling = false;
+                for (int i = 0; i < 4; i++)
+                {
+                    UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                    Assert.False(File.Exists(fileSecondCompile));
+                }
+                UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                Assert.True(File.Exists(fileSecondCompile));
+                File.Delete(fileSecondCompile);
+            }
+            finally
+            {
+                UnityEditor.EditorApplication.isCompiling = false;
+                UnityLeanMcpCompilationTracker.RefreshRequired = true;
+                RefreshErrorLogCapture.Clear();
+                UnityCommandGate.ForceReset();
+            }
+        }
+
+        [Fact]
+        public void ObserveOperationUntilSettled_SkipsRedundantScopedDiagnosticsPersistBeforeClear_WhilePreservingResultErrors()
+        {
+            const string scopedKey = "UnityLeanMcp_RefreshDiagnostics";
+            string previousScoped = UnityEditor.SessionState.GetString(scopedKey, "")!;
+            UnityCommandGate.ForceReset();
+            RefreshErrorLogCapture.InitializeMainThread();
+            RefreshErrorLogCapture.Clear();
+
+            try
+            {
+                UnityLeanMcpCompilationTracker.RefreshRequired = false;
+                string opId = "settle-no-redundant-persist";
+                string resultFile = UnityLeanMcpPaths.GetRefreshResultFile(opId);
+                if (File.Exists(resultFile)) File.Delete(resultFile);
+
+                Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Refresh, opId, OperationStatus.Refreshing, out _));
+                RefreshErrorLogCapture.StartCapture(opId);
+                RefreshErrorLogCapture.RecordError("Shader error in 'Custom/NoRedundant': syntax error at Assets/NoRedundant.shader(7)", "", LogType.Error);
+
+                // Settlement should only call SessionState.SetString once (for PendingResultPublisher.Publish),
+                // NOT a second time for RefreshErrorLogCapture.Persist() right before Clear().
+                int setBefore = UnityEditor.SessionState.SetStringCount;
+                UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
+                Assert.Equal(setBefore + 1, UnityEditor.SessionState.SetStringCount);
+                Assert.Equal("", UnityEditor.SessionState.GetString(scopedKey, ""));
+
+                Assert.True(File.Exists(resultFile));
+                var result = JsonUtility.FromJson<UnityLeanMcp.UnityRefreshResult>(File.ReadAllText(resultFile))!;
+                Assert.False(result.success);
+                Assert.Contains("Assets/NoRedundant.shader(7): error", result.message);
+                File.Delete(resultFile);
+            }
+            finally
+            {
+                UnityLeanMcpCompilationTracker.RefreshRequired = true;
+                RefreshErrorLogCapture.Clear();
+                UnityCommandGate.ForceReset();
+                if (string.IsNullOrEmpty(previousScoped))
+                {
+                    UnityEditor.SessionState.EraseString(scopedKey);
+                }
+                else
+                {
+                    UnityEditor.SessionState.SetString(scopedKey, previousScoped);
+                }
+            }
+        }
     }
 }

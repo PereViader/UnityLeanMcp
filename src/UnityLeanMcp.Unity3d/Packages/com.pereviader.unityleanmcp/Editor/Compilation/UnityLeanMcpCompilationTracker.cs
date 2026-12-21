@@ -79,7 +79,12 @@ namespace UnityLeanMcp
         // notification. It starts set after a domain load because the client
         // cannot safely assume that an earlier process refreshed this domain.
         private static volatile bool s_RefreshRequired = true;
+        // Tracks whether EditorApplication.projectChanged actually fired in the
+        // current managed domain (as opposed to the initial domain-load latch).
+        private static volatile bool s_ProjectChangedSinceDomainLoad;
         private static string s_ObservedOperationId;
+        private static string s_ExecutedOperationId;
+        private static bool s_ActivityObservedInOperation;
         private static int s_SettledUpdateCount;
 
         public static bool IsCompiling
@@ -153,9 +158,31 @@ namespace UnityLeanMcp
             }
         }
 
+        internal static void BeginOperationExecution(string operationId)
+        {
+            s_ObservedOperationId = operationId;
+            s_ExecutedOperationId = operationId;
+            s_ActivityObservedInOperation = false;
+            s_SettledUpdateCount = 0;
+            s_RefreshPending = true;
+            AwaitingCompilationStart = true;
+        }
+
+        internal static void EndOperationExecutionFailed()
+        {
+            s_ExecutedOperationId = null;
+            s_ActivityObservedInOperation = false;
+            AwaitingCompilationStart = false;
+        }
+
         private static void InitializeMainThread()
         {
             s_RefreshRequired = true;
+            s_ProjectChangedSinceDomainLoad = false;
+            s_ObservedOperationId = null;
+            s_ExecutedOperationId = null;
+            s_ActivityObservedInOperation = false;
+            s_SettledUpdateCount = 0;
             UnityLeanMcpPaths.EnsureInitialized();
             RefreshErrorLogCapture.InitializeMainThread();
             RestoreAssemblyDiagnostics();
@@ -195,9 +222,25 @@ namespace UnityLeanMcp
             UnityEditor.Compilation.CompilationPipeline.assemblyCompilationFinished += OnAssemblyCompilationFinished;
         }
 
+        private static void MarkActivityIfOperationActive()
+        {
+            if (s_ExecutedOperationId != null || s_ObservedOperationId != null)
+            {
+                s_ActivityObservedInOperation = true;
+                return;
+            }
+
+            var snap = UnityCommandGate.ReadSnapshot();
+            if (snap != null && (snap.Kind == OperationKinds.Refresh || snap.Kind == OperationKinds.Recompile))
+            {
+                s_ActivityObservedInOperation = true;
+            }
+        }
+
         private static void OnCompilationStarted(object obj)
         {
             s_IsCompiling = true;
+            MarkActivityIfOperationActive();
             CompilationInProgress = true;
             IncrementCompilationEpoch();
             CoverageLifecycleManager.ObserveCompilationStarted();
@@ -206,6 +249,7 @@ namespace UnityLeanMcp
         private static void OnCompilationFinished(object obj)
         {
             s_IsCompiling = false;
+            MarkActivityIfOperationActive();
             CompilationFinished = true;
             s_ScriptCompilationFailed = EditorUtility.scriptCompilationFailed;
             IncrementCompilationEpoch();
@@ -219,16 +263,20 @@ namespace UnityLeanMcp
             // necessarily imported yet. Keep the latch set until the
             // correlated refresh operation reaches a durable terminal result.
             s_RefreshRequired = true;
+            s_ProjectChangedSinceDomainLoad = true;
+            MarkActivityIfOperationActive();
         }
 
         private static void OnAssemblyCompilationFinished(string assemblyPath, UnityEditor.Compilation.CompilerMessage[] messages)
         {
+            MarkActivityIfOperationActive();
             string key = assemblyPath ?? "";
+            bool changed;
             lock (s_DiagnosticsLock)
             {
                 if (messages == null || messages.Length == 0)
                 {
-                    s_AssemblyDiagnostics.Remove(key);
+                    changed = s_AssemblyDiagnostics.Remove(key);
                 }
                 else
                 {
@@ -248,22 +296,52 @@ namespace UnityLeanMcp
 
                     if (list.Count > 0)
                     {
-                        s_AssemblyDiagnostics[key] = list;
+                        if (s_AssemblyDiagnostics.TryGetValue(key, out var existing) && DiagnosticsEqual(existing, list))
+                        {
+                            changed = false;
+                        }
+                        else
+                        {
+                            s_AssemblyDiagnostics[key] = list;
+                            changed = true;
+                        }
                     }
                     else
                     {
-                        s_AssemblyDiagnostics.Remove(key);
+                        changed = s_AssemblyDiagnostics.Remove(key);
                     }
                 }
 
-                // Persist the per-assembly replacement, including removal of old
-                // diagnostics, before Unity can reload the managed domain.
-                PersistAssemblyDiagnosticsUnderLock();
+                if (changed)
+                {
+                    // Persist the per-assembly replacement, including removal of old
+                    // diagnostics, before Unity can reload the managed domain.
+                    PersistAssemblyDiagnosticsUnderLock();
+                }
+            }
+
+            if (!changed)
+            {
+                return;
             }
 
             // Persist at the authoritative compiler callback. A domain reload
             // can begin before compilationFinished or the next Editor update.
             WriteCapturedDiagnosticsSnapshot();
+        }
+
+        private static bool DiagnosticsEqual(List<string> a, List<string> b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!string.Equals(a[i], b[i], StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static void PersistAssemblyDiagnosticsUnderLock()
@@ -490,6 +568,8 @@ namespace UnityLeanMcp
                     AwaitingCompilationStart = false;
                 }
                 s_ObservedOperationId = null;
+                s_ExecutedOperationId = null;
+                s_ActivityObservedInOperation = false;
                 s_SettledUpdateCount = 0;
                 return;
             }
@@ -519,6 +599,10 @@ namespace UnityLeanMcp
             if (s_RefreshPending || CompilationInProgress || EditorApplication.isCompiling || EditorApplication.isUpdating)
             {
                 s_SettledUpdateCount = 0;
+                if (CompilationInProgress || EditorApplication.isCompiling || EditorApplication.isUpdating)
+                {
+                    s_ActivityObservedInOperation = true;
+                }
                 if (snap.Status != OperationStatus.WaitingForUnity)
                 {
                     UnityCommandGate.Update(snap.OperationId, OperationStatus.WaitingForUnity);
@@ -526,7 +610,22 @@ namespace UnityLeanMcp
                 return;
             }
 
-            bool isCleanRefresh = snap.Kind == OperationKinds.Refresh && !s_RefreshRequired;
+            bool isCleanExecutedRefresh = snap.Kind == OperationKinds.Refresh &&
+                s_ExecutedOperationId == snap.OperationId &&
+                !s_ActivityObservedInOperation &&
+                !CompilationFinished;
+            bool isPostReloadSettled = snap.Status == OperationStatus.Reloading &&
+                !s_ProjectChangedSinceDomainLoad &&
+                !s_ActivityObservedInOperation &&
+                !CompilationFinished;
+            bool isCleanUnobservedRefresh = snap.Kind == OperationKinds.Refresh &&
+                s_ExecutedOperationId != snap.OperationId &&
+                !s_RefreshRequired &&
+                !s_ActivityObservedInOperation &&
+                !CompilationFinished;
+            bool isCleanRefresh = isCleanExecutedRefresh ||
+                isPostReloadSettled ||
+                isCleanUnobservedRefresh;
             int requiredSettledCount = isCleanRefresh ? CleanRefreshSettledUpdates : DirtyRefreshSettledUpdates;
             if (++s_SettledUpdateCount < requiredSettledCount)
             {
@@ -538,7 +637,7 @@ namespace UnityLeanMcp
                 PruneAssemblyErrorDiagnostics();
             }
 
-            var diagnostics = WriteActiveErrorsToFile();
+            var diagnostics = WriteActiveErrorsToFile(persistScopedDiagnostics: false);
             bool hasErrors = EditorUtility.scriptCompilationFailed || diagnostics.Any(d => s_IsErrorRegex.IsMatch(d));
 
             var result = new UnityRefreshResult
@@ -555,7 +654,10 @@ namespace UnityLeanMcp
             RefreshErrorLogCapture.Clear();
             Interlocked.Exchange(ref s_CompilationPhase, (int)CompilationLifecyclePhase.None);
             s_RefreshRequired = false;
+            s_ProjectChangedSinceDomainLoad = false;
             s_ObservedOperationId = null;
+            s_ExecutedOperationId = null;
+            s_ActivityObservedInOperation = false;
             s_SettledUpdateCount = 0;
         }
 
@@ -619,10 +721,18 @@ namespace UnityLeanMcp
 
         public static List<string> WriteActiveErrorsToFile()
         {
+            return WriteActiveErrorsToFile(persistScopedDiagnostics: true);
+        }
+
+        private static List<string> WriteActiveErrorsToFile(bool persistScopedDiagnostics)
+        {
             var diagnostics = GetCapturedDiagnosticsSnapshot();
             try
             {
-                RefreshErrorLogCapture.Persist();
+                if (persistScopedDiagnostics)
+                {
+                    RefreshErrorLogCapture.Persist();
+                }
                 string errorsPath = UnityLeanMcpPaths.DiagnosticsFile;
 
                 if (diagnostics.Count > 0)

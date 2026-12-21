@@ -67,15 +67,14 @@ namespace UnityLeanMcp
             {
                 UnityLeanMcpCompilationTracker.ClearCapturedDiagnostics();
                 RefreshErrorLogCapture.StartCapture(operationId);
-                UnityLeanMcpCompilationTracker.RefreshPending = true;
-                UnityLeanMcpCompilationTracker.AwaitingCompilationStart = true;
+                UnityLeanMcpCompilationTracker.BeginOperationExecution(operationId);
                 UnityCommandGate.Update(operationId, OperationKind == OperationKinds.Refresh ? OperationStatus.Refreshing : OperationStatus.Recompiling);
                 ExecuteCompilation();
             }
             catch (Exception ex)
             {
                 RefreshErrorLogCapture.StopActiveCapture();
-                UnityLeanMcpCompilationTracker.AwaitingCompilationStart = false;
+                UnityLeanMcpCompilationTracker.EndOperationExecutionFailed();
                 var result = new UnityRefreshResult { operationId = operationId, success = false, message = ex.ToString() };
                 UnityCommandGate.PublishResult(OperationKind, operationId,
                     UnityLeanMcpPaths.GetRefreshResultFile(operationId), JsonUtility.ToJson(result, true));
