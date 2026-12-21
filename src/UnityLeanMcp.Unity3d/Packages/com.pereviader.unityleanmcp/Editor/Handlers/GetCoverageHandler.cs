@@ -104,6 +104,12 @@ namespace UnityLeanMcp
                 return;
             }
 
+            if (captured.inputsChangedDuringRun)
+            {
+                writer.WriteLine("FAILURE Coverage data is obsolete because compilation inputs changed during or after the test run. Run 'unity_test' with coverage: true to measure the current code.");
+                return;
+            }
+
             string currentIdentity;
             try
             {
@@ -115,7 +121,7 @@ namespace UnityLeanMcp
                 return;
             }
 
-            if (captured.inputsChangedDuringRun || !string.Equals(captured.inputIdentity, currentIdentity, StringComparison.Ordinal))
+            if (!string.Equals(captured.inputIdentity, currentIdentity, StringComparison.Ordinal))
             {
                 writer.WriteLine("FAILURE Coverage data is obsolete because compilation inputs changed during or after the test run. Run 'unity_test' with coverage: true to measure the current code.");
                 return;
