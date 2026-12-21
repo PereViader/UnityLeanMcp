@@ -1098,6 +1098,141 @@ public class CoverageFormattingTests
         }
     }
 
+    [Fact]
+    public void BuildFileReports_CombinesCoveredPartialAndEmptyFilesSortedWithoutDuplicates()
+    {
+        var methodA = typeof(CoverageFormattingTests).GetMethod(nameof(FormatUncoveredSpans_EmptyOrNull_ReturnsEmptyList))!;
+        var methodB = typeof(CoverageFormattingTests).GetMethod(nameof(FormatUncoveredSpans_SingleLine_ReturnsSingleSpan))!;
+
+        var pointsByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(RealPathResolver.PathComparer)
+        {
+            ["Assets/Scripts/Zebra.cs"] =
+            [
+                new() { method = methodA, filename = "Assets/Scripts/Zebra.cs", line = 10, hitCount = 2 },
+                new() { method = methodA, filename = "Assets/Scripts/Zebra.cs", line = 11, hitCount = 1 }
+            ],
+            ["Assets/Scripts/Alpha.cs"] =
+            [
+                // Mixed hit + unhit on line 20 -> line 20 must be uncovered once.
+                new() { method = methodA, filename = "Assets/Scripts/Alpha.cs", line = 20, column = 5, hitCount = 1 },
+                new() { method = methodA, filename = "Assets/Scripts/Alpha.cs", line = 20, column = 20, hitCount = 0 },
+                // Two unhit points on line 21 -> line 21 must appear once and merge with line 20.
+                new() { method = methodA, filename = "Assets/Scripts/Alpha.cs", line = 21, column = 5, hitCount = 0 },
+                new() { method = methodA, filename = "Assets/Scripts/Alpha.cs", line = 21, column = 15, hitCount = 0 },
+                new() { method = methodB, filename = "Assets/Scripts/Alpha.cs", line = 30, column = 5, hitCount = 0 },
+                new() { method = methodA, filename = "Assets/Scripts/Alpha.cs", line = 25, column = 5, hitCount = 1 }
+            ]
+        };
+
+        var matchedSourceFiles = new HashSet<string>(RealPathResolver.PathComparer)
+        {
+            "Assets/Scripts/Zebra.cs",
+            "Assets/Scripts/Alpha.cs",
+            "Assets/Scripts/MiddleInterface.cs"
+        };
+
+        var reports = CoverageSequencePointHarvester.BuildFileReports(pointsByFile, matchedSourceFiles);
+
+        Assert.Equal(3, reports.Count);
+        Assert.Equal(["Assets/Scripts/Alpha.cs", "Assets/Scripts/MiddleInterface.cs", "Assets/Scripts/Zebra.cs"],
+            reports.Select(r => r.path).ToArray());
+
+        var alpha = reports[0];
+        Assert.Equal(6, alpha.totalPoints);
+        Assert.Equal(2, alpha.coveredPoints);
+        Assert.Equal([20, 21, 30], alpha.uncoveredLines);
+        Assert.Equal(2, alpha.uncoveredSpans.Count);
+        Assert.Equal(methodA.Name, alpha.uncoveredSpans[0].method);
+        Assert.Equal(20, alpha.uncoveredSpans[0].startLine);
+        Assert.Equal(21, alpha.uncoveredSpans[0].endLine);
+        Assert.Equal(methodB.Name, alpha.uncoveredSpans[1].method);
+        Assert.Equal(30, alpha.uncoveredSpans[1].startLine);
+        Assert.Equal(30, alpha.uncoveredSpans[1].endLine);
+
+        var middle = reports[1];
+        Assert.Equal(0, middle.totalPoints);
+        Assert.Equal(0, middle.coveredPoints);
+        Assert.Empty(middle.uncoveredLines);
+        Assert.Empty(middle.uncoveredSpans);
+
+        var zebra = reports[2];
+        Assert.Equal(2, zebra.totalPoints);
+        Assert.Equal(2, zebra.coveredPoints);
+        Assert.Empty(zebra.uncoveredLines);
+        Assert.Empty(zebra.uncoveredSpans);
+    }
+
+    [Fact]
+    public void GetAllMethodsAndConstructorsRecursive_CollectsNestedTypesWithoutDuplicates()
+    {
+        var visited = new HashSet<Type>();
+        var methods = CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(NestedSampleOuter), visited);
+
+        Assert.Contains(methods, m => m.Name == nameof(NestedSampleOuter.OuterMethod));
+        Assert.Contains(methods, m => m.Name == nameof(NestedSampleOuter.NestedLevel1.Level1Method));
+        Assert.Contains(methods, m => m.Name == nameof(NestedSampleOuter.NestedLevel1.NestedLevel2.Level2Method));
+        Assert.Equal(methods.Count, new HashSet<System.Reflection.MethodBase>(methods).Count);
+
+        // Revisiting with the same visited set returns empty.
+        Assert.Empty(CoverageSequencePointHarvester.GetAllMethodsAndConstructorsRecursive(typeof(NestedSampleOuter.NestedLevel1), visited));
+    }
+
+    [Fact]
+    public void ReadCapturedCoverage_CachesDeserializedPayloadAndInvalidatesOnClearAndReload()
+    {
+        try
+        {
+            CoverageLifecycleManager.ClearCapturedCoverage();
+            Assert.Null(CoverageLifecycleManager.ReadCapturedCoverage());
+
+            UnityEditor.SessionState.SetString(
+                CoverageLifecycleManager.CapturedCoverageKey,
+                "{\"runId\":\"cache-run-1\",\"inputIdentity\":\"id-1\",\"inputsChangedDuringRun\":false,\"files\":[]}");
+
+            var first = CoverageLifecycleManager.ReadCapturedCoverage();
+            Assert.NotNull(first);
+            Assert.Equal("cache-run-1", first!.runId);
+
+            // Overwriting SessionState directly without invalidation must still return the cached instance.
+            UnityEditor.SessionState.SetString(
+                CoverageLifecycleManager.CapturedCoverageKey,
+                "{\"runId\":\"cache-run-2\",\"inputIdentity\":\"id-2\",\"inputsChangedDuringRun\":false,\"files\":[]}");
+            var second = CoverageLifecycleManager.ReadCapturedCoverage();
+            Assert.Same(first, second);
+
+            // Simulating a domain reload clears only the in-memory cache, re-hydrating from SessionState.
+            CoverageLifecycleManager.ClearCachedCapturedCoverage();
+            var reloaded = CoverageLifecycleManager.ReadCapturedCoverage();
+            Assert.NotNull(reloaded);
+            Assert.NotSame(first, reloaded);
+            Assert.Equal("cache-run-2", reloaded!.runId);
+
+            // ClearCapturedCoverage invalidates both the cache and SessionState.
+            CoverageLifecycleManager.ClearCapturedCoverage();
+            Assert.Null(CoverageLifecycleManager.ReadCapturedCoverage());
+            Assert.Empty(UnityEditor.SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+        }
+        finally
+        {
+            CoverageLifecycleManager.ClearCapturedCoverage();
+        }
+    }
+
+    private sealed class NestedSampleOuter
+    {
+        public void OuterMethod() { }
+
+        public sealed class NestedLevel1
+        {
+            public void Level1Method() { }
+
+            public sealed class NestedLevel2
+            {
+                public void Level2Method() { }
+            }
+        }
+    }
+
     private sealed class AsyncSampleStateMachine
     {
         public async Task<bool> RunAsync()
