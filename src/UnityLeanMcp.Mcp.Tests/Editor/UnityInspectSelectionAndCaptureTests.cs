@@ -1150,6 +1150,96 @@ public sealed class UnityInspectSelectionAndCaptureTests : IDisposable
         Assert.Equal(CancellationToken.None, OperationExecutionEngine.GetActiveOperationToken());
     }
 
+    [Fact]
+    public async Task CaptureGameView_WhenPngFlushesOnSubsequentPoll_PumpsPlayerLoopRepaintsAndCompletes()
+    {
+        Assert.Equal(10, Inspect.GameViewPollIntervalMs);
+
+        var prevWin = new EditorWindow();
+        EditorWindow.focusedWindow = prevWin;
+
+        var gameView = new GameView();
+        Resources.FindObjectsOfTypeAllFunc = type =>
+            type == typeof(GameView) ? new UnityEngine.Object[] { gameView } : Array.Empty<UnityEngine.Object>();
+
+        string? capturedTempPath = null;
+        int queueCalls = 0;
+        byte[] validPng = CreateValidTestPngBytes();
+        ScreenCapture.CaptureScreenshotAction = (path, _) =>
+        {
+            capturedTempPath = path;
+            // Write incomplete PNG header first so CaptureGameView must enter the polling loop.
+            File.WriteAllBytes(path, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+        };
+        EditorApplication.QueuePlayerLoopUpdateAction = () =>
+        {
+            queueCalls++;
+            if (queueCalls == 2 && capturedTempPath != null)
+            {
+                File.WriteAllBytes(capturedTempPath, validPng);
+            }
+        };
+
+        string outputPath = "Temp/test_gameview_async_poll.png";
+        _scope.TrackFile(outputPath);
+
+        string result = await Inspect.CaptureGameView(outputPath);
+
+        Assert.Contains("Captured GameView (superSize: 1,", result);
+        Assert.True(File.Exists(outputPath));
+        Assert.Equal(validPng, File.ReadAllBytes(outputPath));
+        Assert.NotNull(capturedTempPath);
+        Assert.False(File.Exists(capturedTempPath));
+        Assert.True(queueCalls >= 2);
+        Assert.True(gameView.RepaintCount >= 2);
+        Assert.Same(prevWin, EditorWindow.focusedWindow);
+    }
+
+    [Fact]
+    public async Task CaptureGameView_WhenCanceledDuringPolling_CleansUpTempFileAndRestoresFocus()
+    {
+        var prevWin = new EditorWindow();
+        EditorWindow.focusedWindow = prevWin;
+
+        GameView? openedView = null;
+        EditorWindow.GetWindowFunc = (type, utility, title, focus) =>
+        {
+            openedView = new GameView();
+            return openedView;
+        };
+
+        string? capturedTempPath = null;
+        int queueCalls = 0;
+        using var cts = new CancellationTokenSource();
+        ScreenCapture.CaptureScreenshotAction = (path, _) =>
+        {
+            capturedTempPath = path;
+            File.WriteAllBytes(path, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+        };
+        EditorApplication.QueuePlayerLoopUpdateAction = () =>
+        {
+            queueCalls++;
+            if (queueCalls == 2)
+            {
+                cts.Cancel();
+            }
+        };
+
+        string outputPath = "Temp/test_gameview_cancel_during_poll.png";
+        _scope.TrackFile(outputPath);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Inspect.CaptureGameView(outputPath, cancellationToken: cts.Token));
+
+        Assert.True(queueCalls >= 2);
+        Assert.NotNull(capturedTempPath);
+        Assert.False(File.Exists(capturedTempPath));
+        Assert.False(File.Exists(outputPath));
+        Assert.NotNull(openedView);
+        Assert.True(openedView!.IsClosed);
+        Assert.Same(prevWin, EditorWindow.focusedWindow);
+    }
+
     private static byte[] CreateValidTestPngBytes()
     {
         // Minimal PNG header + IEND trailer for structural validation
