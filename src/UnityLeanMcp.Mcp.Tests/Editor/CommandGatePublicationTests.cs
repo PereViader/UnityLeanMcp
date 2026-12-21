@@ -1808,14 +1808,93 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Equal("enabling", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
         Assert.True(UnityEngine.TestTools.Coverage.enabled);
 
-        // 1 tick to issue enable compilation request + 20 ticks no-op fallback + 5 ticks idle settlement.
-        for (int i = 0; i < 26; i++)
-            Assert.Equal(i == 25, CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+        // 1 tick to issue enable compilation request + FallbackTriggerUpdates ticks no-op fallback (settles immediately).
+        int totalTicks = 1 + CoverageLifecycleManager.FallbackTriggerUpdates;
+        SessionState.SetStringCount = 0;
+        for (int i = 0; i < totalTicks; i++)
+            Assert.Equal(i == totalTicks - 1, CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
 
+        // 1 write when enableRequestIssued flips true + 1 write when fallback marks enableCompilationFinished.
+        Assert.Equal(2, SessionState.SetStringCount);
         Assert.Equal(2, compilationRequests);
         Assert.Equal("enabling", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
         CoverageLifecycleManager.MarkCoverageInstrumentationSettled(runId);
         Assert.Equal("preparing", CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
+    }
+
+    [Fact]
+    public void BaselinePhase_NoOpFallback_SettlesInFallbackWindowWithoutPerTickSessionStateWrites()
+    {
+        const string runId = "coverage-baseline-noop";
+        UnityEngine.TestTools.Coverage.enabled = false;
+        UnityEditor.EditorApplication.isCompiling = false;
+        UnityEditor.EditorApplication.isUpdating = false;
+        UnityLeanMcpCompilationTracker.IsCompiling = false;
+        UnityLeanMcpCompilationTracker.IsUpdating = false;
+        UnityLeanMcpCompilationTracker.RefreshRequired = false;
+        UnityLeanMcpCompilationTracker.RefreshPending = false;
+        UnityLeanMcpCompilationTracker.AwaitingCompilationStart = false;
+        UnityLeanMcpCompilationTracker.CompilationInProgress = false;
+        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
+
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        SessionState.SetStringCount = 0;
+
+        for (int i = 0; i < CoverageLifecycleManager.FallbackTriggerUpdates; i++)
+        {
+            bool settled = CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false);
+            bool isFinalTick = i == CoverageLifecycleManager.FallbackTriggerUpdates - 1;
+            Assert.Equal(isFinalTick, settled);
+            Assert.Equal(isFinalTick ? 1 : 0, SessionState.SetStringCount);
+        }
+
+        Assert.True(CoverageLifecycleManager.EstablishCoverageBaseline(runId));
+    }
+
+    [Fact]
+    public void BaselinePhase_DeferredCompileBeforeFallback_ResetsIdleCounterAndWaitsForRealCompletion()
+    {
+        const string runId = "coverage-deferred-compile";
+        UnityEngine.TestTools.Coverage.enabled = false;
+        UnityEditor.EditorApplication.isCompiling = false;
+        UnityEditor.EditorApplication.isUpdating = false;
+        UnityLeanMcpCompilationTracker.IsCompiling = false;
+        UnityLeanMcpCompilationTracker.IsUpdating = false;
+        UnityLeanMcpCompilationTracker.RefreshRequired = false;
+        UnityLeanMcpCompilationTracker.RefreshPending = false;
+        UnityLeanMcpCompilationTracker.AwaitingCompilationStart = false;
+        UnityLeanMcpCompilationTracker.CompilationInProgress = false;
+        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
+
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        SessionState.SetStringCount = 0;
+
+        // Advance right up to the tick before fallback would trigger.
+        for (int i = 0; i < CoverageLifecycleManager.FallbackTriggerUpdates - 1; i++)
+            Assert.False(CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+        Assert.Equal(0, SessionState.SetStringCount);
+
+        // Unity starts a deferred compile before fallback triggers.
+        UnityEditor.EditorApplication.isCompiling = true;
+        for (int i = 0; i < 10; i++)
+            Assert.False(CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+        Assert.Equal(0, SessionState.SetStringCount);
+
+        CoverageLifecycleManager.ObserveCompilationStarted();
+        UnityEditor.EditorApplication.isCompiling = false;
+
+        // Fallback must not trigger once compilation has started, even across many idle ticks.
+        for (int i = 0; i < CoverageLifecycleManager.FallbackTriggerUpdates + 5; i++)
+            Assert.False(CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+
+        CoverageLifecycleManager.ObserveCompilationFinished();
+        SessionState.SetStringCount = 0;
+
+        // Must still wait the full IdleSettleUpdates after compilation finishes, with zero SessionState writes.
+        for (int i = 0; i < CoverageLifecycleManager.IdleSettleUpdates; i++)
+            Assert.Equal(i == CoverageLifecycleManager.IdleSettleUpdates - 1,
+                CoverageLifecycleManager.AdvanceCoverageLifecycle(runId, restoration: false));
+        Assert.Equal(0, SessionState.SetStringCount);
     }
 
     [Fact]
