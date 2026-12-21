@@ -33,8 +33,8 @@ namespace UnityLeanMcp
         private static int s_MainThreadId;
         private static RefreshErrorLogCapture s_ActiveCapture;
         private static bool s_ListenerRegistered;
-        private static bool s_PendingPersistence;
-        private static bool s_PendingClear;
+        private static volatile bool s_PendingPersistence;
+        private static volatile bool s_PendingClear;
 
         private readonly string m_OperationId;
         private bool m_Disposed;
@@ -233,6 +233,11 @@ namespace UnityLeanMcp
 
         public static void FlushPendingPersistence()
         {
+            if (!s_PendingClear && !s_PendingPersistence)
+            {
+                return;
+            }
+
             Exception persistException = null;
             lock (s_Lock)
             {

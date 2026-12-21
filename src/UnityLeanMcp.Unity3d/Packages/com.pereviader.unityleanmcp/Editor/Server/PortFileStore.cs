@@ -49,10 +49,9 @@ namespace UnityLeanMcp
                     return false;
                 }
 
-                string directory = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+                if (Read() == port)
                 {
-                    Directory.CreateDirectory(directory);
+                    return true;
                 }
 
                 AtomicFileWriter.Write(path, port.ToString(), "port");

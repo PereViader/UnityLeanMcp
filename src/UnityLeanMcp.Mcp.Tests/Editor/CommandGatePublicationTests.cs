@@ -796,6 +796,45 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Same(firstSnapshot, UnityCommandGate.ReadSnapshot());
     }
 
+    [Fact]
+    public void HappyPathEvalPublish_SkipsPendingResultSessionStateAndUpdateSubscription()
+    {
+        string path = Path.Combine(_root, "eval_fast_path.json");
+        int updateSubscribes = 0;
+        EditorApplication.UpdateSubscribeAction = () => updateSubscribes++;
+        try
+        {
+            Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Eval, "fast-eval", OperationStatus.Executing, out _));
+            int setCountAfterBegin = SessionState.SetStringCount;
+
+            UnityCommandGate.PublishResult(OperationKinds.Eval, "fast-eval", path, "{\"operationId\":\"fast-eval\",\"success\":true}");
+
+            Assert.Equal(setCountAfterBegin, SessionState.SetStringCount);
+            Assert.Equal(0, updateSubscribes);
+            Assert.Null(SessionState.GetString("UnityLeanMcp_PendingResult", null));
+            Assert.Null(UnityCommandGate.ReadSnapshot());
+            Assert.True(File.Exists(path));
+        }
+        finally
+        {
+            EditorApplication.UpdateSubscribeAction = null;
+        }
+    }
+
+    [Fact]
+    public void HappyPathRefreshPublish_WritesCorrelatedResultReleasesGateAndUpdatesStaticHistory()
+    {
+        string path = UnityLeanMcpPaths.GetRefreshResultFile("fast-refresh");
+        const string payload = "{\"operationId\":\"fast-refresh\",\"success\":true,\"message\":\"\"}";
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Refresh, "fast-refresh", OperationStatus.Refreshing, out _));
+
+        UnityCommandGate.PublishResult(OperationKinds.Refresh, "fast-refresh", path, payload);
+
+        Assert.Null(UnityCommandGate.ReadSnapshot());
+        Assert.Equal(payload, File.ReadAllText(path));
+        Assert.Equal(payload, File.ReadAllText(UnityLeanMcpPaths.RefreshResultFile));
+    }
+
     [Theory]
     [InlineData(typeof(IOException))]
     [InlineData(typeof(FileNotFoundException))]

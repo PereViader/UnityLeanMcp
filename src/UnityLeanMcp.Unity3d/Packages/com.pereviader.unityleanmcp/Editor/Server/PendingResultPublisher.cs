@@ -1,6 +1,6 @@
 using System;
 using System.Diagnostics;
-using System.IO;
+using System.Threading;
 using UnityEditor;
 using UnityEngine;
 
@@ -20,8 +20,29 @@ namespace UnityLeanMcp
         private const string PendingResultKey = "UnityLeanMcp_PendingResult";
         private static volatile PendingResult s_PendingResult;
         private static long s_LastRetryTicks;
+        private static bool s_RetryUpdateSubscribed;
 
         internal static bool HasAnyPendingResult => s_PendingResult != null;
+
+        internal static bool IsRetryReady
+        {
+            get
+            {
+                if (s_PendingResult == null)
+                {
+                    return false;
+                }
+
+                long lastRetryTicks = Volatile.Read(ref s_LastRetryTicks);
+                if (UnityCommandGate.RetryThrottleMs <= 0 || lastRetryTicks <= 0)
+                {
+                    return true;
+                }
+
+                double elapsedMs = (Stopwatch.GetTimestamp() - lastRetryTicks) * 1000.0 / Stopwatch.Frequency;
+                return elapsedMs >= UnityCommandGate.RetryThrottleMs;
+            }
+        }
 
         internal static bool TryRestore(string activeOperationId)
         {
@@ -40,9 +61,7 @@ namespace UnityLeanMcp
                 pending.OperationId == activeOperationId)
             {
                 s_PendingResult = pending;
-                s_LastRetryTicks = 0;
-                EditorApplication.update -= RetryPendingResult;
-                EditorApplication.update += RetryPendingResult;
+                Volatile.Write(ref s_LastRetryTicks, 0);
                 RetryPendingResult();
                 return true;
             }
@@ -64,12 +83,58 @@ namespace UnityLeanMcp
         {
             SessionState.EraseString(PendingResultKey);
             s_PendingResult = null;
-            s_LastRetryTicks = 0;
-            EditorApplication.update -= RetryPendingResult;
+            Volatile.Write(ref s_LastRetryTicks, 0);
+            UnsubscribeRetryUpdate();
         }
 
         internal static void Publish(string kind, string opId, string path, string json)
         {
+            if (kind != OperationKinds.Test)
+            {
+                lock (UnityCommandGate.SyncLock)
+                {
+                    if (!UnityCommandGate.IsOwnedBy(opId, kind)) return;
+                    if (s_PendingResult != null && s_PendingResult.OperationId == opId) return;
+                }
+
+                if (!UnityLeanMcpPaths.IsValidOperationId(opId))
+                {
+                    WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile,
+                        "Discarding invalid pending result for " + kind + " " + opId);
+                    ClearAndComplete(opId);
+                    return;
+                }
+
+                // Fast path on synchronous main-thread non-test operations: attempt atomic
+                // publication before persisting to SessionState. A domain reload cannot
+                // interrupt synchronous managed execution here; if WriteAtomic fails, we
+                // immediately persist the exact payload to SessionState before returning
+                // to the Editor loop for paced retries.
+                try
+                {
+                    UnityCommandGate.WriteAtomic(path, json, opId, attempts: 1);
+                    ClearAndComplete(opId);
+                    TryWriteDeferredStaticHistory(kind, opId, json);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    lock (UnityCommandGate.SyncLock)
+                    {
+                        if (!UnityCommandGate.IsOwnedBy(opId, kind)) return;
+                        var pending = new PendingResult { Kind = kind, OperationId = opId, Path = path, Json = json };
+                        SessionState.SetString(PendingResultKey, JsonUtility.ToJson(pending));
+                        s_PendingResult = pending;
+                        Volatile.Write(ref s_LastRetryTicks, Stopwatch.GetTimestamp());
+                        SubscribeRetryUpdate();
+                    }
+
+                    WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile,
+                        "Terminal result publication will retry for " + kind + " " + opId + ": " + ex.Message);
+                    return;
+                }
+            }
+
             lock (UnityCommandGate.SyncLock)
             {
                 if (!UnityCommandGate.IsOwnedBy(opId, kind)) return;
@@ -77,9 +142,7 @@ namespace UnityLeanMcp
                 var pending = new PendingResult { Kind = kind, OperationId = opId, Path = path, Json = json };
                 SessionState.SetString(PendingResultKey, JsonUtility.ToJson(pending));
                 s_PendingResult = pending;
-                s_LastRetryTicks = 0;
-                EditorApplication.update -= RetryPendingResult;
-                EditorApplication.update += RetryPendingResult;
+                Volatile.Write(ref s_LastRetryTicks, 0);
             }
 
             RetryPendingResult();
@@ -91,10 +154,37 @@ namespace UnityLeanMcp
             return pending != null && pending.OperationId == opId;
         }
 
+        private static void SubscribeRetryUpdate()
+        {
+            if (s_RetryUpdateSubscribed)
+            {
+                return;
+            }
+
+            EditorApplication.update -= RetryPendingResult;
+            EditorApplication.update += RetryPendingResult;
+            s_RetryUpdateSubscribed = true;
+        }
+
+        private static void UnsubscribeRetryUpdate()
+        {
+            if (!s_RetryUpdateSubscribed)
+            {
+                return;
+            }
+
+            EditorApplication.update -= RetryPendingResult;
+            s_RetryUpdateSubscribed = false;
+        }
+
         private static void RetryPendingResult()
         {
             var pending = s_PendingResult;
-            if (pending == null) return;
+            if (pending == null)
+            {
+                UnsubscribeRetryUpdate();
+                return;
+            }
 
             if (!UnityLeanMcpPaths.IsValidOperationId(pending.OperationId))
             {
@@ -112,12 +202,16 @@ namespace UnityLeanMcp
                     if (coverageOutcome.HasOutcome)
                     {
                         if (coverageOutcome.IsPending)
+                        {
+                            SubscribeRetryUpdate();
                             return;
+                        }
                         IncludeCoverageOutcome(pending, coverageOutcome);
                     }
                 }
                 catch (Exception ex)
                 {
+                    SubscribeRetryUpdate();
                     WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile,
                         "Coverage completion will retry for " + pending.Kind + " " + pending.OperationId + ": " + ex.Message);
                     return;
@@ -125,33 +219,45 @@ namespace UnityLeanMcp
             }
 
             long now = Stopwatch.GetTimestamp();
-            if (UnityCommandGate.RetryThrottleMs > 0 && s_LastRetryTicks > 0)
+            long lastRetryTicks = Volatile.Read(ref s_LastRetryTicks);
+            if (UnityCommandGate.RetryThrottleMs > 0 && lastRetryTicks > 0)
             {
-                double elapsedMs = (now - s_LastRetryTicks) * 1000.0 / Stopwatch.Frequency;
+                double elapsedMs = (now - lastRetryTicks) * 1000.0 / Stopwatch.Frequency;
                 if (elapsedMs < UnityCommandGate.RetryThrottleMs)
+                {
+                    SubscribeRetryUpdate();
                     return;
+                }
             }
-            s_LastRetryTicks = now;
+            Volatile.Write(ref s_LastRetryTicks, now);
 
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(pending.Path));
                 UnityCommandGate.WriteAtomic(pending.Path, pending.Json, pending.OperationId, attempts: 1);
                 if (pending.Kind == OperationKinds.Test)
                 {
-                    UnityCommandGate.TryWriteStaticHistory(UnityLeanMcpPaths.TestResultsFile, pending.Json, pending.OperationId);
                     RunTestsHandler.CleanupTestRun(pending.OperationId);
                 }
-                else if (pending.Kind == OperationKinds.Refresh || pending.Kind == OperationKinds.Recompile)
-                {
-                    UnityCommandGate.TryWriteStaticHistory(UnityLeanMcpPaths.RefreshResultFile, pending.Json, pending.OperationId);
-                }
                 ClearAndComplete(pending.OperationId);
+                TryWriteDeferredStaticHistory(pending.Kind, pending.OperationId, pending.Json);
             }
             catch (Exception ex)
             {
+                SubscribeRetryUpdate();
                 WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile,
                     "Terminal result publication will retry for " + pending.Kind + " " + pending.OperationId + ": " + ex.Message);
+            }
+        }
+
+        private static void TryWriteDeferredStaticHistory(string kind, string operationId, string json)
+        {
+            if (kind == OperationKinds.Test)
+            {
+                UnityCommandGate.TryWriteStaticHistory(UnityLeanMcpPaths.TestResultsFile, json, operationId);
+            }
+            else if (kind == OperationKinds.Refresh || kind == OperationKinds.Recompile)
+            {
+                UnityCommandGate.TryWriteStaticHistory(UnityLeanMcpPaths.RefreshResultFile, json, operationId);
             }
         }
 
@@ -163,8 +269,8 @@ namespace UnityLeanMcp
                 {
                     SessionState.EraseString(PendingResultKey);
                     s_PendingResult = null;
-                    s_LastRetryTicks = 0;
-                    EditorApplication.update -= RetryPendingResult;
+                    Volatile.Write(ref s_LastRetryTicks, 0);
+                    UnsubscribeRetryUpdate();
                 }
 
                 if (!string.IsNullOrEmpty(operationId))
@@ -186,7 +292,7 @@ namespace UnityLeanMcp
                 return;
             result.coverageStatus = status;
             result.coverageMessage = message;
-            pending.Json = JsonUtility.ToJson(result, true);
+            pending.Json = JsonUtility.ToJson(result, false);
             SessionState.SetString(PendingResultKey, JsonUtility.ToJson(pending));
         }
     }

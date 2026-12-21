@@ -21,7 +21,10 @@ namespace UnityLeanMcp
         private const string CallbackOwnerName = "UnityLeanMcp.CallbackOwner";
         private static MyTestCallbacks s_Callbacks;
         private static TestRunnerApi s_RunnerApi;
+        private static Func<bool> s_IsRunActiveBoolDelegate;
+        private static Func<object> s_IsRunActiveObjectDelegate;
         private static MethodInfo s_IsRunActiveMethod;
+        private static bool s_IsRunActiveResolved;
         internal static string s_CurrentTestJobGuid;
 
         public static void RegisterCallbacks()
@@ -76,11 +79,53 @@ namespace UnityLeanMcp
             isActive = false;
             try
             {
-                s_IsRunActiveMethod ??= typeof(TestRunnerApi).GetMethod("IsRunActive", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-                if (s_IsRunActiveMethod == null)
-                    return false;
+                if (!s_IsRunActiveResolved)
+                {
+                    MethodInfo method = typeof(TestRunnerApi).GetMethod(
+                        "IsRunActive",
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                        binder: null,
+                        types: Type.EmptyTypes,
+                        modifiers: null);
+                    if (method != null)
+                    {
+                        if (method.ReturnType == typeof(bool))
+                        {
+                            s_IsRunActiveBoolDelegate = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), method);
+                        }
+                        else if (method.ReturnType == typeof(object))
+                        {
+                            s_IsRunActiveObjectDelegate = (Func<object>)Delegate.CreateDelegate(typeof(Func<object>), method);
+                        }
+                        else
+                        {
+                            s_IsRunActiveMethod = method;
+                        }
+                    }
 
-                object value = s_IsRunActiveMethod.Invoke(null, null);
+                    s_IsRunActiveResolved = true;
+                }
+
+                if (s_IsRunActiveBoolDelegate != null)
+                {
+                    isActive = s_IsRunActiveBoolDelegate();
+                    return true;
+                }
+
+                object value;
+                if (s_IsRunActiveObjectDelegate != null)
+                {
+                    value = s_IsRunActiveObjectDelegate();
+                }
+                else if (s_IsRunActiveMethod != null)
+                {
+                    value = s_IsRunActiveMethod.Invoke(null, null);
+                }
+                else
+                {
+                    return false;
+                }
+
                 if (!(value is bool active))
                     return false;
 
@@ -400,9 +445,6 @@ namespace UnityLeanMcp
 
             try
             {
-                if (!Directory.Exists(UnityLeanMcpPaths.TempDir))
-                    Directory.CreateDirectory(UnityLeanMcpPaths.TempDir);
-
                 var state = new UnityTestRunState
                 {
                     runId = runId,

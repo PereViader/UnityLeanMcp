@@ -241,6 +241,11 @@ public sealed partial class UnityToolOutputFormatter
 
         for (int i = 0; i < detailedCount; i++)
         {
+            if (detailedOutput.IsTruncated)
+            {
+                break;
+            }
+
             var fail = failedTests[i] ?? new FailedTestInfo();
             var (filePath, lineNumber, fileUri) = _diagnosticFormatter.ExtractSourceLocation(fail.StackTrace, projectRoot);
             string compactedStackTrace = _diagnosticFormatter.CompactTestStackTrace(fail.StackTrace);
@@ -291,6 +296,11 @@ public sealed partial class UnityToolOutputFormatter
 
         for (int i = detailedCount; i < summaryCount; i++)
         {
+            if (summaryOutput.IsTruncated)
+            {
+                break;
+            }
+
             var fail = failedTests[i] ?? new FailedTestInfo();
             string testIdentifier = !string.IsNullOrEmpty(fail.FullName) ? fail.FullName : fail.Name;
             string? oneLineMsg = ExtractOneLineSummaryMessage(

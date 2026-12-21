@@ -298,11 +298,16 @@ public class DiagnosticFormatter : IDiagnosticFormatter
 
                     foreach (var error in errors)
                     {
+                        if (builder.IsTruncated)
+                        {
+                            break;
+                        }
+
                         builder.AppendLine(FormatDiagnostic(error, projectRoot, isEval));
                     }
                 }
 
-                if (warnings.Count > 0)
+                if (warnings.Count > 0 && !builder.IsTruncated)
                 {
                     if (errors.Count > 0)
                     {
@@ -317,10 +322,15 @@ public class DiagnosticFormatter : IDiagnosticFormatter
                     int warningsToReport = Math.Min(warnings.Count, maxWarnings);
                     for (int i = 0; i < warningsToReport; i++)
                     {
+                        if (builder.IsTruncated)
+                        {
+                            break;
+                        }
+
                         builder.AppendLine(FormatDiagnostic(warnings[i], projectRoot, isEval));
                     }
 
-                    if (warnings.Count > maxWarnings)
+                    if (warnings.Count > maxWarnings && !builder.IsTruncated)
                     {
                         int omitted = warnings.Count - maxWarnings;
                         builder.AppendLine($"... and {omitted} more warning(s) omitted to preserve context window.");

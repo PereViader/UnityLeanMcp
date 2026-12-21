@@ -126,4 +126,42 @@ public sealed class EditorWakeUpSchedulerTests : IDisposable
         Assert.True(EditorWakeUpScheduler.IsPulseActive);
         Assert.True(Volatile.Read(ref ticks) > afterShutdown);
     }
+
+    [Fact]
+    public void ShouldChainUpdates_DoesNotSpinDuringPendingResultRetryThrottleWindow()
+    {
+        int previousThrottle = UnityCommandGate.RetryThrottleMs;
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string previousProjectRoot = UnityLeanMcpPaths.ProjectRoot;
+        Directory.CreateDirectory(root);
+        try
+        {
+            UnityLeanMcpPaths.ProjectRoot = root;
+            Directory.CreateDirectory(UnityLeanMcpPaths.TempDir);
+            EditorWakeUpScheduler.PulseIntervalMs = 5000;
+            EditorWakeUpScheduler.TickActionOverride = () => { };
+            EditorWakeUpScheduler.EnsureInitialized();
+
+            UnityCommandGate.RetryThrottleMs = 5000;
+            UnityCommandGate.WriteAtomicHook = (_, _, _) => throw new IOException("locked");
+            Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Eval, "throttled-op", OperationStatus.Executing, out _));
+            UnityCommandGate.PublishResult(OperationKinds.Eval, "throttled-op", Path.Combine(root, "result.json"), "{}");
+
+            Assert.True(PendingResultPublisher.HasAnyPendingResult);
+            Assert.True(EditorWakeUpScheduler.HasActiveWork());
+            Assert.True(EditorWakeUpScheduler.IsPulseActive);
+            Assert.False(EditorWakeUpScheduler.ShouldChainUpdates());
+
+            UnityCommandGate.RetryThrottleMs = 0;
+            Assert.True(EditorWakeUpScheduler.ShouldChainUpdates());
+        }
+        finally
+        {
+            UnityCommandGate.WriteAtomicHook = null;
+            UnityCommandGate.RetryThrottleMs = previousThrottle;
+            UnityCommandGate.ForceReset();
+            UnityLeanMcpPaths.ProjectRoot = previousProjectRoot;
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
 }

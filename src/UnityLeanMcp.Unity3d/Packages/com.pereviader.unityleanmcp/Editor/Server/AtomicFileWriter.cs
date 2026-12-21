@@ -9,6 +9,7 @@ namespace UnityLeanMcp
     internal static class AtomicFileWriter
     {
         private const int MoveFileReplaceExisting = 1;
+        private static readonly UTF8Encoding s_Utf8NoBom = new UTF8Encoding(false);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool MoveFileEx(string existingFileName, string newFileName, int flags);
@@ -31,9 +32,10 @@ namespace UnityLeanMcp
 
             string token = string.IsNullOrEmpty(tempToken) ? Guid.NewGuid().ToString("N") : tempToken;
             string tempPath = path + "." + token + ".tmp";
+            bool moved = false;
             try
             {
-                File.WriteAllText(tempPath, content, new UTF8Encoding(false));
+                File.WriteAllText(tempPath, content, s_Utf8NoBom);
                 int maxAttempts = Math.Max(1, attempts);
                 Exception lastException = null;
                 for (int i = 0; i < maxAttempts; i++)
@@ -41,6 +43,7 @@ namespace UnityLeanMcp
                     try
                     {
                         MoveWithOverwrite(tempPath, path);
+                        moved = true;
                         return;
                     }
                     catch (IOException ex)
@@ -62,7 +65,7 @@ namespace UnityLeanMcp
             }
             finally
             {
-                if (File.Exists(tempPath))
+                if (!moved && File.Exists(tempPath))
                 {
                     try { File.Delete(tempPath); } catch { }
                 }

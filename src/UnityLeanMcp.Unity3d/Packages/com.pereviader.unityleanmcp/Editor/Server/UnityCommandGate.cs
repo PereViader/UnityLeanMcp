@@ -270,7 +270,7 @@ namespace UnityLeanMcp
                 resultState = OperationStatus.Interrupted,
                 message = message
             };
-            string json = JsonUtility.ToJson(result, true);
+            string json = JsonUtility.ToJson(result, false);
             PublishResult(kind, opId, path, json);
         }
     }

@@ -121,7 +121,7 @@ namespace UnityLeanMcp
                     payload = null,
                     logs = null
                 };
-                UnityCommandGate.PublishResult(operationKind, opId, resultFilePath, JsonUtility.ToJson(result, true));
+                UnityCommandGate.PublishResult(operationKind, opId, resultFilePath, JsonUtility.ToJson(result, false));
             }
             catch (Exception ex)
             {
@@ -404,7 +404,7 @@ namespace UnityLeanMcp
                     payload = payload,
                     logs = logs
                 };
-                string json = JsonUtility.ToJson(runResult, true);
+                string json = JsonUtility.ToJson(runResult, false);
                 UnityCommandGate.PublishResult(operationKind, operationId, resultFilePath, json);
             }
             catch (Exception ex)
@@ -424,7 +424,7 @@ namespace UnityLeanMcp
                             resultState = interrupted ? OperationStatus.Interrupted : null,
                             message = $"Failed to serialize {operationKind} result: {ex.Message}"
                         };
-                        UnityCommandGate.PublishResult(operationKind, operationId, resultFilePath, JsonUtility.ToJson(fallback, true));
+                        UnityCommandGate.PublishResult(operationKind, operationId, resultFilePath, JsonUtility.ToJson(fallback, false));
                     }
                     catch
                     {

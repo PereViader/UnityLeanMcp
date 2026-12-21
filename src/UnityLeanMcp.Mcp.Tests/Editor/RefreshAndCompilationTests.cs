@@ -1191,11 +1191,12 @@ namespace UnityLeanMcp.Mcp.Tests
                 RefreshErrorLogCapture.StartCapture(opId);
                 RefreshErrorLogCapture.RecordError("Shader error in 'Custom/NoRedundant': syntax error at Assets/NoRedundant.shader(7)", "", LogType.Error);
 
-                // Settlement should only call SessionState.SetString once (for PendingResultPublisher.Publish),
-                // NOT a second time for RefreshErrorLogCapture.Persist() right before Clear().
+                // Settlement should not call SessionState.SetString at all on the happy path:
+                // PendingResultPublisher takes the direct atomic write fast path for refresh,
+                // and RefreshErrorLogCapture.Persist() is skipped right before Clear().
                 int setBefore = UnityEditor.SessionState.SetStringCount;
                 UnityLeanMcpCompilationTracker.ObserveOperationUntilSettled();
-                Assert.Equal(setBefore + 1, UnityEditor.SessionState.SetStringCount);
+                Assert.Equal(setBefore, UnityEditor.SessionState.SetStringCount);
                 Assert.Equal("", UnityEditor.SessionState.GetString(scopedKey, ""));
 
                 Assert.True(File.Exists(resultFile));
