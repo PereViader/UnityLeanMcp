@@ -2275,6 +2275,247 @@ public sealed class UnityInspectHierarchyAndUiTests : IDisposable
         Assert.Contains("0 issues found (2 GameObject(s) scanned)", result);
     }
 
+    [Fact]
+    public void Audit_AvoidsEagerPropertyPathReadsOnPrimitivesStringsArraysAndValidObjectReferences()
+    {
+        var go = new GameObject("LazyPathTest");
+        var comp = go.AddComponent<EventTargetComponent>();
+
+        var emptyArray = new SerializedProperty
+        {
+            name = "m_Empty",
+            propertyPath = "m_Empty",
+            propertyType = SerializedPropertyType.Generic,
+            isArray = true,
+            arraySize = 0
+        };
+
+        var primitiveArray = new SerializedProperty
+        {
+            name = "m_Ints",
+            propertyPath = "m_Ints",
+            propertyType = SerializedPropertyType.Generic,
+            isArray = true
+        };
+        primitiveArray.AddArrayElement(new SerializedProperty { propertyType = SerializedPropertyType.Integer, intValue = 7 });
+
+        SerializedObject.CustomProperties[comp] = new List<SerializedProperty>
+        {
+            new SerializedProperty { name = "m_Script", propertyPath = "m_Script", propertyType = SerializedPropertyType.ObjectReference, objectReferenceValue = comp, objectReferenceInstanceIDValue = 1 },
+            new SerializedProperty { name = "m_Int", propertyPath = "m_Int", propertyType = SerializedPropertyType.Integer, intValue = 42 },
+            new SerializedProperty { name = "m_Float", propertyPath = "m_Float", propertyType = SerializedPropertyType.Float, floatValue = 3.14f },
+            new SerializedProperty { name = "m_Bool", propertyPath = "m_Bool", propertyType = SerializedPropertyType.Boolean, boolValue = true },
+            new SerializedProperty { name = "m_Str", propertyPath = "m_Str", propertyType = SerializedPropertyType.String, stringValue = "hello" },
+            new SerializedProperty { name = "m_Vec", propertyPath = "m_Vec", propertyType = SerializedPropertyType.Vector3 },
+            new SerializedProperty { name = "m_Color", propertyPath = "m_Color", propertyType = SerializedPropertyType.Color },
+            new SerializedProperty { name = "m_ValidRef", propertyPath = "m_ValidRef", propertyType = SerializedPropertyType.ObjectReference, objectReferenceValue = go, objectReferenceInstanceIDValue = 10 },
+            new SerializedProperty { name = "m_NullRef", propertyPath = "m_NullRef", propertyType = SerializedPropertyType.ObjectReference, objectReferenceValue = null, objectReferenceInstanceIDValue = 0 },
+            emptyArray,
+            primitiveArray
+        };
+
+        SerializedProperty.PropertyPathReadCount = 0;
+        string result = Inspect.Audit(go);
+
+        Assert.Contains("0 issues found", result);
+        Assert.Equal(0, SerializedProperty.PropertyPathReadCount);
+    }
+
+    [Fact]
+    public void Audit_ProbesNonUnityEventGenericOncePerAuditAndBypassesCacheAfterManagedReference()
+    {
+        var root = new GameObject("GenericCacheRoot");
+        var child1 = new GameObject("Child1");
+        var child2 = new GameObject("Child2");
+        var polyChild1 = new GameObject("PolyChild1");
+        var polyChild2 = new GameObject("PolyChild2");
+        root.transform.AddChild(child1.transform);
+        root.transform.AddChild(child2.transform);
+        root.transform.AddChild(polyChild1.transform);
+        root.transform.AddChild(polyChild2.transform);
+
+        var comp1 = child1.AddComponent<EventTargetComponent>();
+        var comp2 = child2.AddComponent<EventTargetComponent>();
+        var polyComp1 = polyChild1.AddComponent<EventTargetComponent>();
+        var polyComp2 = polyChild2.AddComponent<EventTargetComponent>();
+
+        SerializedObject.CustomProperties[comp1] = new List<SerializedProperty>
+        {
+            new SerializedProperty { name = "m_Settings", propertyPath = "m_Settings", propertyType = SerializedPropertyType.Generic, isArray = false }
+        };
+        SerializedObject.CustomProperties[comp2] = new List<SerializedProperty>
+        {
+            new SerializedProperty { name = "m_Settings", propertyPath = "m_Settings", propertyType = SerializedPropertyType.Generic, isArray = false }
+        };
+
+        // On polyComp1, m_Poly.m_Payload is a non-UnityEvent struct; on polyComp2, it is a broken UnityEvent
+        SerializedObject.CustomProperties[polyComp1] = new List<SerializedProperty>
+        {
+            new SerializedProperty { name = "m_Poly", propertyPath = "m_Poly", propertyType = SerializedPropertyType.ManagedReference },
+            new SerializedProperty { name = "m_Payload", propertyPath = "m_Poly.m_Payload", propertyType = SerializedPropertyType.Generic, isArray = false }
+        };
+        SerializedObject.CustomProperties[polyComp2] = new List<SerializedProperty>
+        {
+            new SerializedProperty { name = "m_Poly", propertyPath = "m_Poly", propertyType = SerializedPropertyType.ManagedReference },
+            CreateUnityEventProperty(
+                "m_Poly.m_Payload",
+                CreatePersistentCall(target: null, targetInstanceId: 555, methodName: "BrokenPoly", mode: 1))
+        };
+
+        SerializedProperty.FindPropertyRelativeCalls.Clear();
+        string result = Inspect.Audit(root);
+
+        // m_Settings should only be probed ONCE across comp1 + comp2, and never with a duplicate "m_PersistentCalls" fallback
+        var settingsCalls = SerializedProperty.FindPropertyRelativeCalls
+            .Where(c => c.PropertyPath == "m_Settings")
+            .ToList();
+        Assert.Single(settingsCalls);
+        Assert.Equal("m_PersistentCalls.m_Calls", settingsCalls[0].RelativePath);
+        Assert.DoesNotContain(SerializedProperty.FindPropertyRelativeCalls, c => c.RelativePath == "m_PersistentCalls");
+
+        // Polymorphic ManagedReference UnityEvent on polyComp2 must still be detected
+        Assert.Contains("EventTargetComponent.m_Poly.m_Payload[0] has missing target object (instanceID: 555)", result);
+
+        // Second Audit() must have a fresh per-audit cache and probe m_Settings once again
+        SerializedProperty.FindPropertyRelativeCalls.Clear();
+        _ = Inspect.Audit(child2);
+        var secondAuditSettingsCalls = SerializedProperty.FindPropertyRelativeCalls
+            .Where(c => c.PropertyPath == "m_Settings")
+            .ToList();
+        Assert.Single(secondAuditSettingsCalls);
+    }
+
+    [Fact]
+    public void Audit_UnityEventCalls_DisposesHandlesAndAvoidsDuplicateLookups()
+    {
+        var go = new GameObject("UnityEventDisposeTest");
+        var comp = go.AddComponent<EventTargetComponent>();
+
+        var mode0TargetProp = new SerializedProperty
+        {
+            propertyType = SerializedPropertyType.ObjectReference,
+            objectReferenceValue = comp,
+            objectReferenceInstanceIDValue = 10
+        };
+        var mode0MethodProp = new SerializedProperty
+        {
+            propertyType = SerializedPropertyType.String,
+            stringValue = "ValidVoidAction"
+        };
+        var mode0ModeProp = new SerializedProperty
+        {
+            propertyType = SerializedPropertyType.Enum,
+            intValue = 0
+        };
+        var mode0ArgsProp = new SerializedProperty { propertyType = SerializedPropertyType.Generic };
+        var mode0Call = new SerializedProperty { propertyPath = "m_OnClick.call[0]", propertyType = SerializedPropertyType.Generic };
+        mode0Call.SetRelativeProperty("m_Target", mode0TargetProp);
+        mode0Call.SetRelativeProperty("m_MethodName", mode0MethodProp);
+        mode0Call.SetRelativeProperty("m_Mode", mode0ModeProp);
+        mode0Call.SetRelativeProperty("m_Arguments", mode0ArgsProp);
+
+        var mode2TargetProp = new SerializedProperty
+        {
+            propertyType = SerializedPropertyType.ObjectReference,
+            objectReferenceValue = comp,
+            objectReferenceInstanceIDValue = 11
+        };
+        var mode2MethodProp = new SerializedProperty
+        {
+            propertyType = SerializedPropertyType.String,
+            stringValue = "ValidObjectAction"
+        };
+        var mode2ModeProp = new SerializedProperty
+        {
+            propertyType = SerializedPropertyType.Enum,
+            intValue = 2
+        };
+        var mode2ObjArgProp = new SerializedProperty
+        {
+            propertyType = SerializedPropertyType.ObjectReference,
+            objectReferenceValue = go,
+            objectReferenceInstanceIDValue = 12
+        };
+        var mode2TypeNameProp = new SerializedProperty
+        {
+            propertyType = SerializedPropertyType.String,
+            stringValue = typeof(GameObject).AssemblyQualifiedName!
+        };
+        var mode2ArgsProp = new SerializedProperty { propertyPath = "m_OnClick.call[1].m_Arguments", propertyType = SerializedPropertyType.Generic };
+        mode2ArgsProp.SetRelativeProperty("m_ObjectArgument", mode2ObjArgProp);
+        mode2ArgsProp.SetRelativeProperty("m_ObjectArgumentAssemblyTypeName", mode2TypeNameProp);
+
+        var mode2Call = new SerializedProperty { propertyPath = "m_OnClick.call[1]", propertyType = SerializedPropertyType.Generic };
+        mode2Call.SetRelativeProperty("m_Target", mode2TargetProp);
+        mode2Call.SetRelativeProperty("m_MethodName", mode2MethodProp);
+        mode2Call.SetRelativeProperty("m_Mode", mode2ModeProp);
+        mode2Call.SetRelativeProperty("m_Arguments", mode2ArgsProp);
+
+        var eventProp = CreateUnityEventProperty("m_OnClick", mode0Call, mode2Call);
+        SerializedObject.CustomProperties[comp] = new List<SerializedProperty> { eventProp };
+
+        SerializedProperty.FindPropertyRelativeCalls.Clear();
+        string result = Inspect.Audit(go);
+
+        Assert.Contains("0 issues found", result);
+
+        // Mode 0 call must look up m_Target and m_MethodName only once each, and must NOT look up m_Arguments
+        Assert.Equal(1, SerializedProperty.FindPropertyRelativeCalls.Count(c => c.PropertyPath == "m_OnClick.call[0]" && c.RelativePath == "m_Target"));
+        Assert.Equal(1, SerializedProperty.FindPropertyRelativeCalls.Count(c => c.PropertyPath == "m_OnClick.call[0]" && c.RelativePath == "m_MethodName"));
+        Assert.Equal(0, SerializedProperty.FindPropertyRelativeCalls.Count(c => c.PropertyPath == "m_OnClick.call[0]" && c.RelativePath == "m_Arguments"));
+
+        // Every SerializedProperty handle touched in AuditUnityEventCalls must be disposed
+        Assert.True(mode0Call.IsDisposed);
+        Assert.True(mode0ModeProp.IsDisposed);
+        Assert.True(mode0TargetProp.IsDisposed);
+        Assert.True(mode0MethodProp.IsDisposed);
+        Assert.True(mode2Call.IsDisposed);
+        Assert.True(mode2ModeProp.IsDisposed);
+        Assert.True(mode2TargetProp.IsDisposed);
+        Assert.True(mode2MethodProp.IsDisposed);
+        Assert.True(mode2ArgsProp.IsDisposed);
+        Assert.True(mode2ObjArgProp.IsDisposed);
+        Assert.True(mode2TypeNameProp.IsDisposed);
+    }
+
+    [Fact]
+    public void Audit_CachesMaterialAndShaderErrorsPerAuditInvocationOnly()
+    {
+        var root = new GameObject("ShaderCacheRoot");
+        var sharedShader = new Shader { name = "Custom/SharedShader" };
+        var matA = new Material(sharedShader) { name = "MatA" };
+        var matB = new Material(sharedShader) { name = "MatB" };
+
+        for (int i = 0; i < 5; i++)
+        {
+            var child = new GameObject($"Mesh_{i}");
+            var r = child.AddComponent<Renderer>();
+            r.sharedMaterials = new[] { matA, matB };
+            root.transform.AddChild(child.transform);
+        }
+
+        int shaderErrorChecks = 0;
+        bool shaderHasError = true;
+        ShaderUtil.ShaderHasErrorFunc = _ =>
+        {
+            shaderErrorChecks++;
+            return shaderHasError;
+        };
+
+        // First audit: 10 material slots across 5 Renderers sharing 2 Materials and 1 Shader -> ShaderHasError called ONCE,
+        // yet all 10 slots still report the error.
+        string firstResult = Inspect.Audit(root);
+        Assert.Equal(1, shaderErrorChecks);
+        Assert.Contains("Material & Shader Errors (10):", firstResult);
+
+        // Shader is fixed between audits: second Audit() MUST NOT reuse stale cache from the first Audit()
+        shaderHasError = false;
+        shaderErrorChecks = 0;
+        string secondResult = Inspect.Audit(root);
+        Assert.Equal(1, shaderErrorChecks);
+        Assert.Contains("0 issues found", secondResult);
+    }
+
     private static SerializedProperty CreateUnityEventProperty(string propertyPath, params SerializedProperty[] calls)
     {
         var eventProp = new SerializedProperty

@@ -1057,11 +1057,21 @@ namespace UnityEditor
         public static readonly List<(string PropertyPath, string RelativePath)> FindPropertyRelativeCalls = new();
         public static readonly List<(string PropertyPath, bool EnterChildren)> NextVisibleCalls = new();
         public static int DisposeCount { get; set; }
+        public static int PropertyPathReadCount { get; set; }
         public bool IsDisposed { get; private set; }
 
         public string name { get; set; } = string.Empty;
         public string displayName { get; set; } = string.Empty;
-        public string propertyPath { get; set; } = string.Empty;
+        private string _propertyPath = string.Empty;
+        public string propertyPath
+        {
+            get
+            {
+                PropertyPathReadCount++;
+                return _propertyPath;
+            }
+            set => _propertyPath = value;
+        }
         public SerializedPropertyType propertyType { get; set; }
         public int intValue { get; set; }
         public bool boolValue { get; set; }
@@ -1106,7 +1116,7 @@ namespace UnityEditor
 
         public SerializedProperty? FindPropertyRelative(string relativePropertyPath)
         {
-            FindPropertyRelativeCalls.Add((propertyPath, relativePropertyPath));
+            FindPropertyRelativeCalls.Add((_propertyPath, relativePropertyPath));
             return _relativeProperties.TryGetValue(relativePropertyPath, out var prop) ? prop : null;
         }
 
@@ -1119,7 +1129,7 @@ namespace UnityEditor
         {
             if (_currentProperty != null)
             {
-                NextVisibleCalls.Add((_currentProperty.propertyPath, enterChildren));
+                NextVisibleCalls.Add((_currentProperty._propertyPath, enterChildren));
                 if (enterChildren && _currentProperty._visibleProperties.Count > 0)
                 {
                     _visibleProperties.InsertRange(_currentIndex + 1, _currentProperty._visibleProperties);
@@ -1133,7 +1143,7 @@ namespace UnityEditor
                 _currentProperty = cur;
                 name = cur.name;
                 displayName = cur.displayName;
-                propertyPath = cur.propertyPath;
+                _propertyPath = cur._propertyPath;
                 propertyType = cur.propertyType;
                 intValue = cur.intValue;
                 boolValue = cur.boolValue;

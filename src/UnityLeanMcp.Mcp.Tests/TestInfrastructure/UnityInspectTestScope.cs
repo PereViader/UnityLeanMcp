@@ -78,6 +78,7 @@ internal sealed class UnityInspectTestScope : IDisposable
         SerializedProperty.FindPropertyRelativeCalls.Clear();
         SerializedProperty.NextVisibleCalls.Clear();
         SerializedProperty.DisposeCount = 0;
+        SerializedProperty.PropertyPathReadCount = 0;
         UnityEngine.UIElements.UIDocument.AllUIDocuments.Clear();
         LogEntries.Reset();
     }
