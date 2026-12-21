@@ -91,6 +91,7 @@ public partial class UnityProcessManager
         DeleteFileSilently(_pathResolver.PidFile);
         DeleteFileSilently(GetPidIdentityFilePath());
         DeleteFileSilently(_pathResolver.CompilationErrorsFile);
+        InvalidatePortCache();
 
         long initialLogOffset = 0;
         if (File.Exists(_pathResolver.LogFile))
@@ -192,26 +193,13 @@ public partial class UnityProcessManager
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            bool? socketIsLive = null;
-
-            if (startedProcess != null)
+            if (startedProcess != null && startedProcess.HasExited)
             {
-                if (startedProcess.HasExited)
-                {
-                    await ThrowIfNewStartupCompilationErrorsAsync(initialLogOffset, cancellationToken);
+                await ThrowIfNewStartupCompilationErrorsAsync(initialLogOffset, cancellationToken);
 
-                    string logSnippet = GetLogSnippet(initialLogOffset);
-                    throw new InvalidOperationException(
-                        $"Unity background process exited unexpectedly with exit code {startedProcess.ExitCode}.\n{logSnippet}");
-                }
-            }
-            else
-            {
-                socketIsLive = await IsSocketReadyAsync(2, cancellationToken);
-                if (!socketIsLive.Value && !IsUnityRunning(out _))
-                {
-                    throw new InvalidOperationException("Unity background process is not running.");
-                }
+                string logSnippet = GetLogSnippet(initialLogOffset);
+                throw new InvalidOperationException(
+                    $"Unity background process exited unexpectedly with exit code {startedProcess.ExitCode}.\n{logSnippet}");
             }
 
             string? startupScanText = null;
@@ -239,19 +227,18 @@ public partial class UnityProcessManager
                 }
             }
 
-            string? refreshState = null;
-            if (File.Exists(_pathResolver.PortFile))
+            string? refreshState = await ProbeSocketCommandAsync("POLL_REFRESH", 2, cancellationToken);
+            if (refreshState != null)
             {
-                bool isReady = socketIsLive ?? await IsSocketReadyAsync(2, cancellationToken);
-                if (isReady)
+                if (refreshState == "READY" || refreshState == "PLAYMODE" || refreshState == "COMPILATION_ERROR")
                 {
-                    refreshState = await ProbeSocketCommandAsync("POLL_REFRESH", 2, cancellationToken);
-                    if (refreshState == "READY" || refreshState == "PLAYMODE" || refreshState == "COMPILATION_ERROR")
-                    {
-                        _logger.LogInformation("Unity socket server is ready (state: {State}).", refreshState);
-                        return;
-                    }
+                    _logger.LogInformation("Unity socket server is ready (state: {State}).", refreshState);
+                    return;
                 }
+            }
+            else if (startedProcess == null && !IsUnityRunning(out _))
+            {
+                throw new InvalidOperationException("Unity background process is not running.");
             }
 
             if (startedProcess != null && !string.IsNullOrEmpty(startupScanText))

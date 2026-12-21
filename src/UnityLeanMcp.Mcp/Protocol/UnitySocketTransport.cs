@@ -72,4 +72,63 @@ public class UnitySocketTransport : IUnitySocketTransport
         string? response = await SendCommandAsync(port, projectRoot, "PING", timeoutSeconds, cancellationToken);
         return response == "PONG";
     }
+
+    internal static async Task<string?> SendCommandWithCachedPortAsync(
+        IUnityProcessManager processManager,
+        IUnitySocketTransport socketTransport,
+        string projectRoot,
+        string command,
+        int timeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        int port = processManager.ReadPortFile();
+        if (port <= 0 || port > 65535)
+        {
+            return null;
+        }
+
+        string? response;
+        try
+        {
+            response = await socketTransport.SendCommandAsync(port, projectRoot, command, timeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            processManager.InvalidatePortCache(port);
+            throw;
+        }
+
+        if (response != null)
+        {
+            return response;
+        }
+
+        processManager.InvalidatePortCache(port);
+        int refreshedPort = processManager.ReadPortFile();
+        if (refreshedPort <= 0 || refreshedPort > 65535 || refreshedPort == port)
+        {
+            if (refreshedPort > 0)
+            {
+                processManager.InvalidatePortCache(refreshedPort);
+            }
+            return null;
+        }
+
+        try
+        {
+            response = await socketTransport.SendCommandAsync(refreshedPort, projectRoot, command, timeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            processManager.InvalidatePortCache(refreshedPort);
+            throw;
+        }
+
+        if (response == null)
+        {
+            processManager.InvalidatePortCache(refreshedPort);
+        }
+
+        return response;
+    }
 }
