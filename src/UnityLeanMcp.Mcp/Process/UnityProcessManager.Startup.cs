@@ -178,6 +178,8 @@ public partial class UnityProcessManager
         }
     }
 
+    internal const int StartupReadinessMaxPollIntervalMs = 250;
+
     internal virtual async Task WaitForSocketReadinessAsync(
         Process? startedProcess,
         CancellationToken cancellationToken,
@@ -188,6 +190,10 @@ public partial class UnityProcessManager
         string pendingLogFragment = string.Empty;
         string? lastMilestone = null;
         int progressValue = 3;
+        int pollIteration = 0;
+        string? lastReportedProgressMessage = null;
+        Stopwatch? progressStopwatch = null;
+        TimeSpan lastProgressReport = TimeSpan.MinValue;
 
         while (true)
         {
@@ -254,17 +260,52 @@ public partial class UnityProcessManager
                 ? $"Waiting for Unity Editor ({refreshState})..."
                 : lastMilestone ?? "Waiting for Unity Editor socket...";
 
-            progress?.Report(new ProgressNotificationValue
-            {
-                Progress = progressValue,
-                Total = 100,
-                Message = progressMessage
-            });
+            ReportReadinessProgress(
+                progress,
+                progressMessage,
+                ref progressValue,
+                ref lastReportedProgressMessage,
+                ref progressStopwatch,
+                ref lastProgressReport);
 
-            progressValue = Math.Min(9, progressValue + 1);
-
-            await Task.Delay(1000, cancellationToken);
+            int delayMs = AdaptiveBackoff.CalculateDelayMs(pollIteration++, StartupReadinessMaxPollIntervalMs);
+            await Task.Delay(delayMs, cancellationToken);
         }
+    }
+
+    private static void ReportReadinessProgress(
+        IProgress<ProgressNotificationValue>? progress,
+        string progressMessage,
+        ref int progressValue,
+        ref string? lastReportedProgressMessage,
+        ref Stopwatch? progressStopwatch,
+        ref TimeSpan lastProgressReport)
+    {
+        if (progress == null)
+        {
+            return;
+        }
+
+        progressStopwatch ??= Stopwatch.StartNew();
+        TimeSpan elapsed = progressStopwatch.Elapsed;
+        bool messageChanged = !string.Equals(lastReportedProgressMessage, progressMessage, StringComparison.Ordinal);
+        if (!messageChanged &&
+            lastProgressReport != TimeSpan.MinValue &&
+            elapsed - lastProgressReport < TimeSpan.FromSeconds(1))
+        {
+            return;
+        }
+
+        lastReportedProgressMessage = progressMessage;
+        lastProgressReport = elapsed;
+        progress.Report(new ProgressNotificationValue
+        {
+            Progress = progressValue,
+            Total = 100,
+            Message = progressMessage
+        });
+
+        progressValue = Math.Min(9, progressValue + 1);
     }
 
     private async Task<FileStream> AcquireStartupLockAsync(

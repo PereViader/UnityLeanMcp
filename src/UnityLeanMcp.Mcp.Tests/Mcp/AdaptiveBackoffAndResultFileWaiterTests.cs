@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol;
 using Xunit;
 
 namespace UnityLeanMcp.Mcp.Tests;
@@ -384,5 +385,217 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
 
         public Task<bool> IsSocketReadyAsync(int port, string projectRoot, int timeoutSeconds = 2, CancellationToken cancellationToken = default)
             => Task.FromResult(true);
+    }
+
+    [Fact]
+    public async Task WaitForSocketReadinessAsync_UsesAdaptiveBackoff_CompletesPromptlyWhenSocketBecomesReady()
+    {
+        string unityTemp = Path.Combine(_tempDir, "Temp");
+        Directory.CreateDirectory(unityTemp);
+        string portFile = Path.Combine(unityTemp, "unity_lean_mcp_port.txt");
+
+        bool socketReady = false;
+        var transport = new StubSocketTransport((_, _, cmd, _, _) =>
+        {
+            if (!Volatile.Read(ref socketReady)) return Task.FromResult<string?>(null);
+            if (cmd == "PING") return Task.FromResult<string?>("PONG");
+            if (cmd.StartsWith("POLL_REFRESH", StringComparison.Ordinal)) return Task.FromResult<string?>("READY");
+            return Task.FromResult<string?>(null);
+        });
+
+        var resolver = new UnityPathResolver(_tempDir);
+        var processManager = new UnityProcessManager(resolver, NullLogger<UnityProcessManager>.Instance, socketTransport: transport);
+
+        using var proc = Process.GetCurrentProcess();
+        long readyAt = 0;
+        Task signalReady = Task.Run(async () =>
+        {
+            await Task.Delay(50);
+            await File.WriteAllTextAsync(portFile, "55555");
+            Volatile.Write(ref socketReady, true);
+            Volatile.Write(ref readyAt, Stopwatch.GetTimestamp());
+        });
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await processManager.WaitForSocketReadinessAsync(proc, cts.Token);
+        long completedAt = Stopwatch.GetTimestamp();
+        await signalReady;
+
+        double postReadyLagMs = (completedAt - Volatile.Read(ref readyAt)) * 1000.0 / Stopwatch.Frequency;
+        Assert.True(
+            postReadyLagMs < 500,
+            $"Expected adaptive backoff readiness detection well under 1000ms flat sleep, lag was {postReadyLagMs:F1} ms.");
+    }
+
+    [Fact]
+    public async Task DispatchMutatingCommandAsync_WhenTransientNullResponse_UsesAdaptiveBackoffInsteadOfFlatPollInterval()
+    {
+        Directory.CreateDirectory(Path.Combine(_tempDir, "Temp"));
+        var resolver = new UnityPathResolver(_tempDir);
+        int evalAttempts = 0;
+
+        var transport = new StubSocketTransport((_, _, cmd, _, _) =>
+        {
+            if (cmd == "POLL_REFRESH") return Task.FromResult<string?>("PLAYMODE");
+            if (cmd.StartsWith("EVAL ", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref evalAttempts) == 1)
+                {
+                    return Task.FromResult<string?>(null);
+                }
+
+                string opId = cmd.Split(' ')[1];
+                string resultPath = resolver.GetResultFilePath(UnityOperationKind.Eval, opId);
+                File.WriteAllText(resultPath, $"{{\"operationId\":\"{opId}\",\"success\":true,\"payload\":\"42\"}}");
+                return Task.FromResult<string?>("SUCCESS 42");
+            }
+
+            return Task.FromResult<string?>(null);
+        });
+
+        var client = new UnityClient(
+            new StubRunningProcessManager(resolver),
+            resolver,
+            NullLogger<UnityClient>.Instance,
+            socketTransport: transport,
+            options: new UnityClientOptions(PollIntervalMs: 1000));
+
+        var sw = Stopwatch.StartNew();
+        UnityEvalResult result = await client.EvalAsync("1 + 1");
+        sw.Stop();
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, evalAttempts);
+        Assert.True(
+            sw.ElapsedMilliseconds < 500,
+            $"Expected adaptive reconnect retry well under 1000ms PollIntervalMs, took {sw.ElapsedMilliseconds} ms.");
+    }
+
+    [Fact]
+    public async Task GetCoverageAsync_WhenTransientNullResponse_UsesAdaptiveBackoffInsteadOfFlatPollInterval()
+    {
+        Directory.CreateDirectory(Path.Combine(_tempDir, "Temp"));
+        var resolver = new UnityPathResolver(_tempDir);
+        int attempts = 0;
+
+        var transport = new StubSocketTransport((_, _, cmd, _, _) =>
+        {
+            if (cmd.StartsWith("GET_COVERAGE ", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    return Task.FromResult<string?>(null);
+                }
+
+                return Task.FromResult<string?>("SUCCESS {\"files\":[]}");
+            }
+
+            return Task.FromResult<string?>(null);
+        });
+
+        var client = new UnityClient(
+            new StubRunningProcessManager(resolver),
+            resolver,
+            NullLogger<UnityClient>.Instance,
+            socketTransport: transport,
+            options: new UnityClientOptions(PollIntervalMs: 1000));
+
+        var sw = Stopwatch.StartNew();
+        CoverageResult result = await client.GetCoverageAsync(["Assets/Scripts/Foo.cs"]);
+        sw.Stop();
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, attempts);
+        Assert.True(
+            sw.ElapsedMilliseconds < 500,
+            $"Expected adaptive reconnect retry well under 1000ms PollIntervalMs, took {sw.ElapsedMilliseconds} ms.");
+    }
+
+    [Fact]
+    public async Task WaitForActiveOperationAsync_WhenReadyAfterRampedBackoff_CapsPostReadyPacingDelay()
+    {
+        Assert.InRange(UnityClient.ReadyRetryPacingCapMs, 10, 25);
+
+        Directory.CreateDirectory(Path.Combine(_tempDir, "Temp"));
+        var resolver = new UnityPathResolver(_tempDir);
+        int coverageAttempts = 0;
+        int busyPolls = 0;
+        long readyReturnedAt = 0;
+        long retryReceivedAt = 0;
+
+        var transport = new StubSocketTransport((_, _, cmd, _, _) =>
+        {
+            if (cmd.StartsWith("GET_COVERAGE ", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref coverageAttempts) == 1)
+                {
+                    return Task.FromResult<string?>("BUSY test foreign_op");
+                }
+
+                Volatile.Write(ref retryReceivedAt, Stopwatch.GetTimestamp());
+                return Task.FromResult<string?>("SUCCESS {\"files\":[]}");
+            }
+
+            if (cmd == "POLL_REFRESH")
+            {
+                if (Interlocked.Increment(ref busyPolls) <= 5)
+                {
+                    return Task.FromResult<string?>("BUSY test foreign_op");
+                }
+
+                Volatile.Write(ref readyReturnedAt, Stopwatch.GetTimestamp());
+                return Task.FromResult<string?>("READY");
+            }
+
+            return Task.FromResult<string?>(null);
+        });
+
+        var client = new UnityClient(
+            new StubRunningProcessManager(resolver),
+            resolver,
+            NullLogger<UnityClient>.Instance,
+            socketTransport: transport,
+            options: new UnityClientOptions(PollIntervalMs: 1000));
+
+        CoverageResult result = await client.GetCoverageAsync(["Assets/Scripts/Foo.cs"]);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, coverageAttempts);
+        Assert.Equal(6, busyPolls);
+
+        double postReadyMs = (Volatile.Read(ref retryReceivedAt) - Volatile.Read(ref readyReturnedAt)) * 1000.0 / Stopwatch.Frequency;
+        Assert.True(
+            postReadyMs < 500,
+            $"Expected capped post-READY pacing delay well under 1000ms PollIntervalMs, took {postReadyMs:F1} ms.");
+    }
+
+    private sealed class StubSocketTransport(Func<int, string, string, int, CancellationToken, Task<string?>> handler) : IUnitySocketTransport
+    {
+        public async Task<bool> IsSocketReadyAsync(int port, string projectRoot, int timeoutSeconds = 2, CancellationToken cancellationToken = default)
+        {
+            string? resp = await handler(port, projectRoot, "PING", timeoutSeconds, cancellationToken);
+            return resp == "PONG";
+        }
+
+        public Task<string?> SendCommandAsync(int port, string projectRoot, string command, int timeoutSeconds = 10, CancellationToken cancellationToken = default)
+            => handler(port, projectRoot, command, timeoutSeconds, cancellationToken);
+    }
+
+    private sealed class StubRunningProcessManager(IUnityPathResolver pathResolver) : IUnityProcessManager
+    {
+        public IUnityPathResolver PathResolver => pathResolver;
+        public IUnityExecutableLocator ExecutableLocator => throw new NotImplementedException();
+        public void PurgeOperationState() { }
+        public string? FindUnityExecutable() => null;
+        public string? GetProjectEditorVersion() => null;
+        public Task<bool> IsSocketReadyAsync(int timeoutSeconds = 2, CancellationToken cancellationToken = default) => Task.FromResult(true);
+        public Task<string?> ProbeSocketCommandAsync(string command, int timeoutSeconds = 2, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public int ReadPortFile() => 55555;
+        public void InvalidatePortCache(int port) { }
+        public bool IsUnityRunning(out int? pid) { pid = 12345; return true; }
+        public string GetUnityMode(int? pid = null) => "Batchmode";
+        public Task EnsureUnityRunningAsync(IProgress<ProgressNotificationValue>? progress = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<bool> StopUnityAsync(bool force = false, CancellationToken cancellationToken = default) => Task.FromResult(true);
+        public Task<bool> StopUnityAsync(CancellationToken cancellationToken) => Task.FromResult(true);
     }
 }

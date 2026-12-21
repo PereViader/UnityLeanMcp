@@ -55,6 +55,8 @@ public class UnityClient : IUnityClient
     /// </summary>
     public int PollIntervalMs { get; init; } = 500;
 
+    internal const int ReadyRetryPacingCapMs = 25;
+
     private async Task WaitForActiveOperationAsync(
         string? kind,
         string? opId,
@@ -65,7 +67,6 @@ public class UnityClient : IUnityClient
         _logger.LogInformation("Waiting for active operation '{Kind}' (id: {OpId})...", kind, opId);
 
         int waitIteration = initialWaitIteration;
-        bool observedBusy = false;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -84,7 +85,6 @@ public class UnityClient : IUnityClient
                     (string.Equals(check, "PLAYMODE", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(check, "BUSY playmode", StringComparison.OrdinalIgnoreCase)))
                 {
-                    observedBusy = true;
                     await Task.Delay(delayMs, cancellationToken);
                     continue;
                 }
@@ -92,16 +92,14 @@ public class UnityClient : IUnityClient
                 var busy = ProtocolCodec.ParseBusyResponse(check);
                 if (!busy.isBusy)
                 {
-                    if (!observedBusy)
-                    {
-                        // External Test Runner and PlayMode transitions have no owned
-                        // result to poll; pace admission retries even when polling is idle.
-                        await Task.Delay(delayMs, cancellationToken);
-                    }
+                    // External Test Runner and PlayMode transitions have no owned
+                    // result to poll; keep a small capped pacing delay even when
+                    // polling is idle to prevent tight spin loops without paying
+                    // the full ramped backoff.
+                    int readyDelayMs = Math.Min(delayMs, ReadyRetryPacingCapMs);
+                    await Task.Delay(readyDelayMs, cancellationToken);
                     return;
                 }
-
-                observedBusy = true;
             }
 
             if (check == null && !_processManager.IsUnityRunning(out _)) return;
@@ -576,6 +574,7 @@ public class UnityClient : IUnityClient
         bool cancellationMayBeNeeded = false;
         bool hasEnsuredRunning = false;
         int busyWaitIteration = 0;
+        int reconnectRetryIteration = 0;
         try
         {
             while (true)
@@ -653,9 +652,12 @@ public class UnityClient : IUnityClient
 
                     if (!_processManager.IsUnityRunning(out _))
                         return new TResult { OperationId = opId, Success = false, Interrupted = true, Message = exitedMessage };
-                    await Task.Delay(PollIntervalMs, cancellationToken);
+                    int retryDelayMs = AdaptiveBackoff.CalculateDelayMs(reconnectRetryIteration++, PollIntervalMs);
+                    await Task.Delay(retryDelayMs, cancellationToken);
                     continue;
                 }
+
+                reconnectRetryIteration = 0;
 
                 var terminal = ProtocolCodec.TryCreateImmediateTerminalResult<TResult>(initialResponse, opId);
                 if (terminal != null)
@@ -780,6 +782,7 @@ public class UnityClient : IUnityClient
         string escapedJson = ProtocolCodec.EscapeLine(json);
 
         int busyWaitIteration = 0;
+        int reconnectRetryIteration = 0;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -791,7 +794,8 @@ public class UnityClient : IUnityClient
                 // The captured report survives in the Editor's native session state.
                 if (_processManager.IsUnityRunning(out _))
                 {
-                    await Task.Delay(PollIntervalMs, cancellationToken);
+                    int retryDelayMs = AdaptiveBackoff.CalculateDelayMs(reconnectRetryIteration++, PollIntervalMs);
+                    await Task.Delay(retryDelayMs, cancellationToken);
                     continue;
                 }
 
@@ -801,6 +805,8 @@ public class UnityClient : IUnityClient
                     Message = "No response received from Unity Editor. Ensure Unity is running with UnityLeanMcp."
                 };
             }
+
+            reconnectRetryIteration = 0;
 
             var busyInfo = ProtocolCodec.ParseBusyResponse(response);
             if (busyInfo.isBusy)
