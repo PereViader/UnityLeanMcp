@@ -81,9 +81,11 @@ namespace UnityLeanMcp
             {
                 effectiveToken.ThrowIfCancellationRequested();
 
+                var auditContext = new AuditContext();
+
                 if (string.IsNullOrWhiteSpace(targetOrAssetPath))
                 {
-                    return AuditActiveEnvironment(maxIssuesPerCategory, effectiveToken);
+                    return AuditActiveEnvironment(maxIssuesPerCategory, auditContext, effectiveToken);
                 }
 
                 string clean = NormalizeAuditTarget(targetOrAssetPath);
@@ -101,7 +103,7 @@ namespace UnityLeanMcp
                         return $"Audit of Prefab Stage \"{GetPrefabStageAssetPath(stage)}\": (No root GameObject in Prefab Stage)";
                     }
 
-                    AuditHierarchyRoots(new[] { stageRoot }, $"prefabStage: \"{GetPrefabStageAssetPath(stage)}\"", isSceneScope: false, report, effectiveToken);
+                    AuditHierarchyRoots(new[] { stageRoot }, $"prefabStage: \"{GetPrefabStageAssetPath(stage)}\"", isSceneScope: false, report, auditContext, effectiveToken);
                     return FormatAuditReport(report);
                 }
 
@@ -124,7 +126,7 @@ namespace UnityLeanMcp
 
                         var report = new AuditReport($"Scene \"{s.name}\"", maxIssuesPerCategory);
                         GameObject[] roots = GetRootGameObjectsSafe(s);
-                        AuditHierarchyRoots(roots, $"scene: \"{s.name}\"", isSceneScope: true, report, effectiveToken);
+                        AuditHierarchyRoots(roots, $"scene: \"{s.name}\"", isSceneScope: true, report, auditContext, effectiveToken);
                         return FormatAuditReport(report);
                     }
                 }
@@ -132,14 +134,14 @@ namespace UnityLeanMcp
                 // 3. Check folder path
                 if (IsProjectFolder(clean))
                 {
-                    return AuditFolderPrefabs(clean, maxPrefabs, maxIssuesPerCategory, effectiveToken);
+                    return AuditFolderPrefabs(clean, maxPrefabs, maxIssuesPerCategory, auditContext, effectiveToken);
                 }
 
                 // 4. Check prefab asset path or search query
                 if (TryResolvePrefabAssetPath(clean, targetOrAssetPath, out string resolvedPrefabPath, out string resolveError))
                 {
                     var report = new AuditReport($"Prefab Asset \"{resolvedPrefabPath}\"", maxIssuesPerCategory);
-                    if (!TryAuditPrefabAsset(resolvedPrefabPath, report, effectiveToken, out _, out string loadError))
+                    if (!TryAuditPrefabAsset(resolvedPrefabPath, report, auditContext, effectiveToken, out _, out string loadError))
                     {
                         return loadError;
                     }
@@ -180,9 +182,10 @@ namespace UnityLeanMcp
                 string goName = "GameObject";
                 try { goName = root.name; } catch { }
 
+                var auditContext = new AuditContext();
                 string containerLabel = ResolveGameObjectContainerLabel(root);
                 var report = new AuditReport($"GameObject \"{goName}\" ({containerLabel})", maxIssuesPerCategory);
-                AuditHierarchyRoots(new[] { root }, containerLabel, isSceneScope: false, report, effectiveToken);
+                AuditHierarchyRoots(new[] { root }, containerLabel, isSceneScope: false, report, auditContext, effectiveToken);
                 return FormatAuditReport(report);
             }
             finally
@@ -191,7 +194,7 @@ namespace UnityLeanMcp
             }
         }
 
-        private static string AuditActiveEnvironment(int maxIssuesPerCategory, CancellationToken cancellationToken)
+        private static string AuditActiveEnvironment(int maxIssuesPerCategory, AuditContext auditContext, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -217,7 +220,7 @@ namespace UnityLeanMcp
                 {
                     anyAudited = true;
                     string stagePath = GetPrefabStageAssetPath(stage);
-                    AuditHierarchyRoots(new[] { stageRoot }, $"prefabStage: \"{stagePath}\"", isSceneScope: false, report, cancellationToken);
+                    AuditHierarchyRoots(new[] { stageRoot }, $"prefabStage: \"{stagePath}\"", isSceneScope: false, report, auditContext, cancellationToken);
                 }
             }
 
@@ -234,7 +237,7 @@ namespace UnityLeanMcp
 
                 anyAudited = true;
                 GameObject[] roots = GetRootGameObjectsSafe(scene);
-                AuditHierarchyRoots(roots, $"scene: \"{scene.name}\"", isSceneScope: true, report, cancellationToken);
+                AuditHierarchyRoots(roots, $"scene: \"{scene.name}\"", isSceneScope: true, report, auditContext, cancellationToken);
             }
 
             if (!anyAudited)
@@ -251,6 +254,7 @@ namespace UnityLeanMcp
             string folder,
             int maxPrefabs,
             int maxIssuesPerCategory,
+            AuditContext auditContext,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -318,7 +322,7 @@ namespace UnityLeanMcp
                 }
 
                 string prefabPath = prefabPaths[i];
-                if (!TryAuditPrefabAsset(prefabPath, report, cancellationToken, out bool loadedViaPrefabContents, out string loadError))
+                if (!TryAuditPrefabAsset(prefabPath, report, auditContext, cancellationToken, out bool loadedViaPrefabContents, out string loadError))
                 {
                     report.TryAddBrokenReference($"  • (prefab: \"{prefabPath}\"): {loadError}");
                 }
@@ -330,6 +334,7 @@ namespace UnityLeanMcp
                     loadedSinceCleanup++;
                     if (loadedSinceCleanup >= AuditUnloadUnusedAssetsBatchSize && i + 1 < scanLimit && !report.IsReportFull)
                     {
+                        auditContext.ClearAssetCaches();
                         UnloadUnusedAssetsSafe();
                         loadedSinceCleanup = 0;
                     }
@@ -364,6 +369,7 @@ namespace UnityLeanMcp
         private static bool TryAuditPrefabAsset(
             string prefabPath,
             AuditReport report,
+            AuditContext auditContext,
             CancellationToken cancellationToken,
             out bool loadedViaPrefabContents,
             out string error)
@@ -378,7 +384,7 @@ namespace UnityLeanMcp
                 string stagePath = GetPrefabStageAssetPath(stage);
                 if (string.Equals(stagePath, prefabPath, StringComparison.OrdinalIgnoreCase) && stage.prefabContentsRoot != null)
                 {
-                    AuditHierarchyRoots(new[] { stage.prefabContentsRoot }, $"prefab: \"{prefabPath}\"", isSceneScope: false, report, cancellationToken);
+                    AuditHierarchyRoots(new[] { stage.prefabContentsRoot }, $"prefab: \"{prefabPath}\"", isSceneScope: false, report, auditContext, cancellationToken);
                     return true;
                 }
             }
@@ -411,7 +417,7 @@ namespace UnityLeanMcp
                     return false;
                 }
 
-                AuditHierarchyRoots(new[] { contentsRoot }, $"prefab: \"{prefabPath}\"", isSceneScope: false, report, cancellationToken);
+                AuditHierarchyRoots(new[] { contentsRoot }, $"prefab: \"{prefabPath}\"", isSceneScope: false, report, auditContext, cancellationToken);
                 return true;
             }
             catch (OperationCanceledException)
@@ -437,6 +443,7 @@ namespace UnityLeanMcp
             string containerLabel,
             bool isSceneScope,
             AuditReport report,
+            AuditContext auditContext,
             CancellationToken cancellationToken)
         {
             var audioListenerPaths = new List<string>();
@@ -496,23 +503,33 @@ namespace UnityLeanMcp
                         try { compType = comp.GetType(); } catch { }
                         if (compType == null) continue;
 
-                        if (comp is Camera)
+                        ComponentAuditInfo compInfo = GetComponentAuditInfo(compType);
+                        ComponentAuditCapabilities caps = compInfo.Capabilities;
+
+                        if ((caps & ComponentAuditCapabilities.IsCamera) != 0)
                         {
                             cameraCount++;
                         }
 
-                        if (IsComponentOfTypeName(compType, "AudioListener") && IsComponentActiveAndEnabled(comp))
+                        if ((caps & ComponentAuditCapabilities.IsAudioListener) != 0 && IsComponentActiveAndEnabled(comp))
                         {
                             audioListenerPaths.Add(target.GetPath());
                         }
 
-                        if (IsComponentOfTypeName(compType, "EventSystem") && IsComponentActiveAndEnabled(comp))
+                        if ((caps & ComponentAuditCapabilities.IsEventSystem) != 0 && IsComponentActiveAndEnabled(comp))
                         {
                             eventSystemPaths.Add(target.GetPath());
                         }
 
-                        AuditComponentMaterialsAndShaders(comp, compType, ref target, containerLabel, report, reusableMaterials);
-                        AuditComponentSerializedProperties(comp, compType, ref target, containerLabel, report);
+                        if ((caps & (ComponentAuditCapabilities.IsRenderer | ComponentAuditCapabilities.HasNonRendererMaterialProps)) != 0)
+                        {
+                            AuditComponentMaterialsAndShaders(comp, compType, compInfo, ref target, containerLabel, report, reusableMaterials, auditContext);
+                        }
+
+                        if ((caps & ComponentAuditCapabilities.IsTransform) == 0)
+                        {
+                            AuditComponentSerializedProperties(comp, compType, ref target, containerLabel, report, auditContext);
+                        }
                     }
 
                     if (missingIndices != null && missingIndices.Count > 0)
