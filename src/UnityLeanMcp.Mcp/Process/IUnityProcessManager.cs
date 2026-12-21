@@ -12,6 +12,7 @@ public interface IUnityProcessManager
     bool IsUnityRunning(out int? processId);
     string GetUnityMode(int? pid = null);
     int ReadPortFile();
+    void InvalidatePortCache(int failedPort = 0);
     Task EnsureUnityRunningAsync(IProgress<ProgressNotificationValue>? progress = null, CancellationToken cancellationToken = default);
     Task<bool> StopUnityAsync(bool force = false, CancellationToken cancellationToken = default);
     void PurgeOperationState();

@@ -17,6 +17,7 @@ public partial class UnityProcessManager : IUnityProcessManager
     private readonly IUnityLogScanner _logScanner;
     private readonly IUnityExecutableLocator _executableLocator;
     private readonly IUnityProcessIdentityStore _processIdentityStore;
+    private int _cachedPort;
 
     // These delegates are intentionally internal: they keep process-launch and
     // discovery behavior deterministic in tests without adding test-only
@@ -96,6 +97,8 @@ public partial class UnityProcessManager : IUnityProcessManager
             }
         }
 
+        InvalidatePortCache();
+
         if (Directory.Exists(_pathResolver.TempDir))
         {
             try
@@ -133,26 +136,76 @@ public partial class UnityProcessManager : IUnityProcessManager
     public virtual async Task<bool> IsSocketReadyAsync(int timeoutSeconds = 2, CancellationToken cancellationToken = default)
     {
         int port = ReadPortFile();
-        return await _socketTransport.IsSocketReadyAsync(port, PathResolver.ProjectRoot, timeoutSeconds, cancellationToken);
-    }
-
-    public virtual async Task<string?> ProbeSocketCommandAsync(string command, int timeoutSeconds = 2, CancellationToken cancellationToken = default)
-    {
-        if (!File.Exists(_pathResolver.PortFile))
+        if (await _socketTransport.IsSocketReadyAsync(port, PathResolver.ProjectRoot, timeoutSeconds, cancellationToken))
         {
-            return null;
+            return true;
         }
 
-        int port = ReadPortFile();
         if (port <= 0 || port > 65535)
         {
-            return null;
+            return false;
         }
 
-        return await _socketTransport.SendCommandAsync(port, PathResolver.ProjectRoot, command, timeoutSeconds, cancellationToken);
+        InvalidatePortCache(port);
+        int refreshedPort = ReadPortFile();
+        if (refreshedPort <= 0 || refreshedPort > 65535 || refreshedPort == port)
+        {
+            if (refreshedPort > 0)
+            {
+                InvalidatePortCache(refreshedPort);
+            }
+            return false;
+        }
+
+        if (await _socketTransport.IsSocketReadyAsync(refreshedPort, PathResolver.ProjectRoot, timeoutSeconds, cancellationToken))
+        {
+            return true;
+        }
+
+        InvalidatePortCache(refreshedPort);
+        return false;
     }
 
+    public virtual Task<string?> ProbeSocketCommandAsync(string command, int timeoutSeconds = 2, CancellationToken cancellationToken = default) =>
+        UnitySocketTransport.SendCommandWithCachedPortAsync(
+            this,
+            _socketTransport,
+            PathResolver.ProjectRoot,
+            command,
+            timeoutSeconds,
+            cancellationToken);
+
     public int ReadPortFile()
+    {
+        int cached = Volatile.Read(ref _cachedPort);
+        if (cached > 0 && cached <= 65535)
+        {
+            return cached;
+        }
+
+        int port = ReadPortFileFromDisk();
+        if (port > 0 && port <= 65535)
+        {
+            Volatile.Write(ref _cachedPort, port);
+            return port;
+        }
+
+        return 0;
+    }
+
+    public void InvalidatePortCache(int failedPort = 0)
+    {
+        if (failedPort <= 0)
+        {
+            Volatile.Write(ref _cachedPort, 0);
+        }
+        else
+        {
+            Interlocked.CompareExchange(ref _cachedPort, 0, failedPort);
+        }
+    }
+
+    private int ReadPortFileFromDisk()
     {
         if (!File.Exists(_pathResolver.PortFile)) return 0;
         try

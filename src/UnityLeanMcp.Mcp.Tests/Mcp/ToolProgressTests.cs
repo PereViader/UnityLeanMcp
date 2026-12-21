@@ -363,6 +363,8 @@ public class ToolProgressTests
 
     private sealed class ProgressEmittingProcessManager : IUnityProcessManager
     {
+        private bool _started;
+
         public ProgressEmittingProcessManager(IUnityPathResolver pathResolver)
         {
             PathResolver = pathResolver;
@@ -370,14 +372,16 @@ public class ToolProgressTests
 
         public IUnityPathResolver PathResolver { get; }
         public IUnityExecutableLocator ExecutableLocator => throw new NotSupportedException();
-        public bool IsUnityRunning(out int? processId) { processId = 4242; return true; }
+        public bool IsUnityRunning(out int? processId) { processId = _started ? 4242 : null; return _started; }
         public string GetUnityMode(int? pid = null) => "Batchmode";
-        public int ReadPortFile() => 12345;
+        public int ReadPortFile() => _started ? 12345 : 0;
+        public void InvalidatePortCache(int failedPort = 0) { }
         public Task<bool> StopUnityAsync(bool force = false, CancellationToken cancellationToken = default) => Task.FromResult(true);
         public void PurgeOperationState() { }
 
         public Task EnsureUnityRunningAsync(IProgress<ProgressNotificationValue>? progress = null, CancellationToken cancellationToken = default)
         {
+            _started = true;
             progress?.Report(new ProgressNotificationValue
             {
                 Progress = 2,

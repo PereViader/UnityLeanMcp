@@ -60,7 +60,7 @@ Dispose internally acquired `Process` objects, including candidates from discove
 
 ### Transport details
 
-A port can be reused by another project after an Editor crash. Project validation must accompany every command on its own connection, not just a previous probe. Open a new connection for each command; the server closes it after the response.
+A port can be reused by another project after an Editor crash. Project validation must accompany every command on its own connection, not just a previous probe. Open a new connection for each command; the server closes it after the response. The host caches the last valid port from `PortFile` in memory and invalidates and re-reads it on socket failure (retrying once immediately if `PortFile` now points to a new port); project validation prevents a recycled port from being accepted as this Editor.
 
 Do not enable `SO_REUSEADDR` on Windows listeners: Winsock permits overlapping binds unlike the intended POSIX rebinding use. Select the OS through managed APIs on listener threads.
 

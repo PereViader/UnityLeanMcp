@@ -31,6 +31,7 @@ internal sealed class StubProcessManager : IUnityProcessManager
 
     public string GetUnityMode(int? pid = null) => "Batchmode";
     public int ReadPortFile() => _port;
+    public void InvalidatePortCache(int failedPort = 0) { }
     public Task EnsureUnityRunningAsync(IProgress<ProgressNotificationValue>? progress = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
     public Task<bool> StopUnityAsync(bool force = false, CancellationToken cancellationToken = default) => Task.FromResult(true);
     public void PurgeOperationState() { }

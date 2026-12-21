@@ -107,8 +107,13 @@ public class OperationPoller : IOperationPoller
             if (HasTerminalResult(opId, kind)) return;
             try
             {
-                int port = _processManager.ReadPortFile();
-                string? response = await _socketTransport.SendCommandAsync(port, _pathResolver.ProjectRoot, $"CANCEL_OPERATION {opId}", 3, cancellationToken);
+                string? response = await UnitySocketTransport.SendCommandWithCachedPortAsync(
+                    _processManager,
+                    _socketTransport,
+                    _pathResolver.ProjectRoot,
+                    $"CANCEL_OPERATION {opId}",
+                    3,
+                    cancellationToken);
                 if (response is "CANCELLED" or "CANCELLING" or "NO_OPERATION" or "NOT_CANCELABLE" ||
                     response?.StartsWith("MISMATCH ", StringComparison.Ordinal) == true ||
                     response?.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase) == true)
@@ -170,10 +175,13 @@ public class OperationPoller : IOperationPoller
                 }
 
                 // 3. Poll socket
-                int port = _processManager.ReadPortFile();
-                string? pollResp = port > 0
-                    ? await _socketTransport.SendCommandAsync(port, _pathResolver.ProjectRoot, spec.PollCommand, spec.PollTimeoutSeconds, cancellationToken)
-                    : null;
+                string? pollResp = await UnitySocketTransport.SendCommandWithCachedPortAsync(
+                    _processManager,
+                    _socketTransport,
+                    _pathResolver.ProjectRoot,
+                    spec.PollCommand,
+                    spec.PollTimeoutSeconds,
+                    cancellationToken);
 
                 if (pollResp == null)
                 {

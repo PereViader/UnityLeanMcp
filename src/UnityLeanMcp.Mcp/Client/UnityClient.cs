@@ -129,20 +129,6 @@ public class UnityClient : IUnityClient
             Message = "Checking Unity Editor connection..."
         });
 
-        try
-        {
-            await _processManager.EnsureUnityRunningAsync(progress, cancellationToken);
-        }
-        catch (Exception ex) when (ex is UnityCompilationException or FileNotFoundException or InvalidOperationException)
-        {
-            return new UnityRefreshResult
-            {
-                OperationId = opId,
-                Success = false,
-                Message = ex.Message
-            };
-        }
-
         string triggerCommand = isRecompile ? $"RECOMPILE {opId}" : $"REFRESH {opId}";
 
         _logger.LogInformation("Triggering {Kind} operation with id {OpId}...", isRecompile ? "recompile" : "refresh", opId);
@@ -171,6 +157,7 @@ public class UnityClient : IUnityClient
             existingOperationId: opId,
             handleCompilationBusyWithRefresh: false,
             consumePrecheckResultDirectly: false,
+            ensureUnityRunningOnNoResponse: true,
             exitedMessage: "Unity exited before the refresh completed.");
     }
 
@@ -571,6 +558,7 @@ public class UnityClient : IUnityClient
         string? existingOperationId = null,
         bool handleCompilationBusyWithRefresh = true,
         bool consumePrecheckResultDirectly = true,
+        bool ensureUnityRunningOnNoResponse = false,
         string exitedMessage = "Unity exited before the operation completed.") where TResult : class, IOperationResult, new()
     {
         IProgress<ProgressNotificationValue>? refreshProgress = progress;
@@ -579,6 +567,7 @@ public class UnityClient : IUnityClient
         string resultFile = resultFilePathFactory(opId);
         string command = commandFactory(opId);
         bool cancellationMayBeNeeded = false;
+        bool hasEnsuredRunning = false;
         int busyWaitIteration = 0;
         try
         {
@@ -628,6 +617,33 @@ public class UnityClient : IUnityClient
 
                 if (initialResponse == null)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    if (ensureUnityRunningOnNoResponse && !hasEnsuredRunning)
+                    {
+                        hasEnsuredRunning = true;
+                        if (!_processManager.IsUnityRunning(out _))
+                        {
+                            cancellationMayBeNeeded = false;
+                        }
+
+                        try
+                        {
+                            await _processManager.EnsureUnityRunningAsync(progress, cancellationToken);
+                        }
+                        catch (Exception ex) when (ex is UnityCompilationException or FileNotFoundException or InvalidOperationException)
+                        {
+                            return new TResult
+                            {
+                                OperationId = opId,
+                                Success = false,
+                                Message = ex.Message
+                            };
+                        }
+
+                        continue;
+                    }
+
                     if (!_processManager.IsUnityRunning(out _))
                         return new TResult { OperationId = opId, Success = false, Interrupted = true, Message = exitedMessage };
                     await Task.Delay(PollIntervalMs, cancellationToken);
@@ -714,11 +730,14 @@ public class UnityClient : IUnityClient
         });
     }
 
-    private Task<string?> SendCommandAsync(string command, int timeoutSeconds = 10, CancellationToken cancellationToken = default)
-    {
-        int port = _processManager.ReadPortFile();
-        return _socketTransport.SendCommandAsync(port, _pathResolver.ProjectRoot, command, timeoutSeconds, cancellationToken);
-    }
+    private Task<string?> SendCommandAsync(string command, int timeoutSeconds = 10, CancellationToken cancellationToken = default) =>
+        UnitySocketTransport.SendCommandWithCachedPortAsync(
+            _processManager,
+            _socketTransport,
+            _pathResolver.ProjectRoot,
+            command,
+            timeoutSeconds,
+            cancellationToken);
 
     public Task<CoverageResult> GetCoverageAsync(string[] paths, CancellationToken cancellationToken) =>
         GetCoverageAsync(paths, null, cancellationToken);
