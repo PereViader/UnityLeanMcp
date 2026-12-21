@@ -102,7 +102,7 @@ internal static class FileIoRetryHelper
             {
                 return action();
             }
-            catch (IOException) when (i < attempts - 1)
+            catch (IOException ex) when (IsRetryableIoException(ex) && i < attempts - 1)
             {
                 Thread.Sleep(delayMs);
             }
@@ -129,7 +129,7 @@ internal static class FileIoRetryHelper
             {
                 return await action(cancellationToken).ConfigureAwait(false);
             }
-            catch (IOException) when (i < attempts - 1)
+            catch (IOException ex) when (IsRetryableIoException(ex) && i < attempts - 1)
             {
                 await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
             }
@@ -141,6 +141,9 @@ internal static class FileIoRetryHelper
 
         throw new InvalidOperationException("Unreachable");
     }
+
+    private static bool IsRetryableIoException(IOException ex) =>
+        ex is not FileNotFoundException and not DirectoryNotFoundException;
 
     internal static string ReadFileFromOffset(string path, long fromOffset = 0)
     {

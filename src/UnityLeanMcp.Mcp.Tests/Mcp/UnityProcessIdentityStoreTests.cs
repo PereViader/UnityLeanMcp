@@ -35,6 +35,24 @@ public sealed class UnityProcessIdentityStoreTests
     }
 
     [Fact]
+    public void TryRead_WhenIdentityFileDoesNotExist_ReturnsFalse()
+    {
+        string projectRoot = CreateProjectRoot();
+        var store = CreateStore(projectRoot);
+
+        try
+        {
+            Assert.False(File.Exists(store.FilePath));
+            Assert.False(store.TryRead(out UnityProcessIdentityRecord identity));
+            Assert.Equal(0, identity.ProcessId);
+        }
+        finally
+        {
+            DeleteProjectRoot(projectRoot);
+        }
+    }
+
+    [Fact]
     public void WriteAndRead_PreservesCustomMode()
     {
         string projectRoot = CreateProjectRoot();
