@@ -56,6 +56,19 @@ public class UnityClient : IUnityClient
     public int PollIntervalMs { get; init; } = 500;
 
     internal const int ReadyRetryPacingCapMs = 25;
+    internal const int TestDrainFastPollIterations = 10;
+
+    internal static int CalculateBusyPollDelayMs(
+        int waitIteration,
+        int testDrainBusyPolls,
+        bool isTestDrainPoll,
+        int pollIntervalMs)
+    {
+        int effectiveIteration = isTestDrainPoll
+            ? Math.Max(0, testDrainBusyPolls - TestDrainFastPollIterations + 1)
+            : waitIteration;
+        return AdaptiveBackoff.CalculateDelayMs(effectiveIteration, pollIntervalMs);
+    }
 
     private async Task WaitForActiveOperationAsync(
         string? kind,
@@ -67,6 +80,10 @@ public class UnityClient : IUnityClient
         _logger.LogInformation("Waiting for active operation '{Kind}' (id: {OpId})...", kind, opId);
 
         int waitIteration = initialWaitIteration;
+        int testDrainBusyPolls = 0;
+        bool isTestDrain = string.Equals(kind, "test", StringComparison.OrdinalIgnoreCase) &&
+                           string.IsNullOrEmpty(opId);
+        bool observedBusy = false;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -77,7 +94,8 @@ public class UnityClient : IUnityClient
                 Message = $"Waiting for active '{kind ?? "operation"}' to complete..."
             });
 
-            int delayMs = AdaptiveBackoff.CalculateDelayMs(waitIteration++, PollIntervalMs);
+            int currentIteration = waitIteration++;
+            int delayMs = AdaptiveBackoff.CalculateDelayMs(currentIteration, PollIntervalMs);
             string? check = await SendCommandAsync("POLL_REFRESH", 10, cancellationToken);
             if (check != null)
             {
@@ -85,6 +103,7 @@ public class UnityClient : IUnityClient
                     (string.Equals(check, "PLAYMODE", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(check, "BUSY playmode", StringComparison.OrdinalIgnoreCase)))
                 {
+                    observedBusy = true;
                     await Task.Delay(delayMs, cancellationToken);
                     continue;
                 }
@@ -92,13 +111,29 @@ public class UnityClient : IUnityClient
                 var busy = ProtocolCodec.ParseBusyResponse(check);
                 if (!busy.isBusy)
                 {
-                    // External Test Runner and PlayMode transitions have no owned
-                    // result to poll; keep a small capped pacing delay even when
-                    // polling is idle to prevent tight spin loops without paying
-                    // the full ramped backoff.
-                    int readyDelayMs = Math.Min(delayMs, ReadyRetryPacingCapMs);
-                    await Task.Delay(readyDelayMs, cancellationToken);
+                    if (!observedBusy)
+                    {
+                        // External Test Runner and PlayMode transitions have no owned
+                        // result to poll; keep a small capped pacing delay when the
+                        // first probe is already idle to prevent tight spin loops
+                        // without paying the full ramped backoff.
+                        int readyDelayMs = Math.Min(delayMs, ReadyRetryPacingCapMs);
+                        await Task.Delay(readyDelayMs, cancellationToken);
+                    }
                     return;
+                }
+
+                observedBusy = true;
+                bool isTestDrainPoll = isTestDrain &&
+                                       string.Equals(busy.kind, "test", StringComparison.OrdinalIgnoreCase) &&
+                                       string.IsNullOrEmpty(busy.opId);
+                if (isTestDrainPoll)
+                {
+                    delayMs = CalculateBusyPollDelayMs(
+                        currentIteration,
+                        testDrainBusyPolls++,
+                        isTestDrainPoll: true,
+                        PollIntervalMs);
                 }
             }
 

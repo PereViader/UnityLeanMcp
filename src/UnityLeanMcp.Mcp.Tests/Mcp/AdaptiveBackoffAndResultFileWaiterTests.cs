@@ -512,10 +512,31 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
     }
 
     [Fact]
-    public async Task WaitForActiveOperationAsync_WhenReadyAfterRampedBackoff_CapsPostReadyPacingDelay()
+    public void CalculateBusyPollDelayMs_ForTestDrain_StaysAtInitialIntervalBeforeRamping()
     {
-        Assert.InRange(UnityClient.ReadyRetryPacingCapMs, 10, 25);
+        for (int i = 0; i < UnityClient.TestDrainFastPollIterations; i++)
+        {
+            Assert.Equal(10, UnityClient.CalculateBusyPollDelayMs(i, i, isTestDrainPoll: true, pollIntervalMs: 500));
+        }
 
+        Assert.Equal(25, UnityClient.CalculateBusyPollDelayMs(10, 10, isTestDrainPoll: true, pollIntervalMs: 500));
+        Assert.Equal(50, UnityClient.CalculateBusyPollDelayMs(11, 11, isTestDrainPoll: true, pollIntervalMs: 500));
+        Assert.Equal(100, UnityClient.CalculateBusyPollDelayMs(12, 12, isTestDrainPoll: true, pollIntervalMs: 500));
+        Assert.Equal(250, UnityClient.CalculateBusyPollDelayMs(13, 13, isTestDrainPoll: true, pollIntervalMs: 500));
+        Assert.Equal(500, UnityClient.CalculateBusyPollDelayMs(14, 14, isTestDrainPoll: true, pollIntervalMs: 500));
+
+        // Respects smaller PollIntervalMs
+        Assert.Equal(5, UnityClient.CalculateBusyPollDelayMs(0, 0, isTestDrainPoll: true, pollIntervalMs: 5));
+
+        // Non-test-drain follows standard adaptive backoff
+        Assert.Equal(10, UnityClient.CalculateBusyPollDelayMs(0, 0, isTestDrainPoll: false, pollIntervalMs: 500));
+        Assert.Equal(25, UnityClient.CalculateBusyPollDelayMs(1, 0, isTestDrainPoll: false, pollIntervalMs: 500));
+        Assert.Equal(50, UnityClient.CalculateBusyPollDelayMs(2, 0, isTestDrainPoll: false, pollIntervalMs: 500));
+    }
+
+    [Fact]
+    public async Task WaitForActiveOperationAsync_WhenBusyTransitionsToReady_ReturnsImmediatelyWithoutPacingDelay()
+    {
         Directory.CreateDirectory(Path.Combine(_tempDir, "Temp"));
         var resolver = new UnityPathResolver(_tempDir);
         int coverageAttempts = 0;
@@ -538,7 +559,7 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
 
             if (cmd == "POLL_REFRESH")
             {
-                if (Interlocked.Increment(ref busyPolls) <= 5)
+                if (Interlocked.Increment(ref busyPolls) <= 3)
                 {
                     return Task.FromResult<string?>("BUSY test foreign_op");
                 }
@@ -561,12 +582,140 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
 
         Assert.True(result.Success, result.Message);
         Assert.Equal(2, coverageAttempts);
-        Assert.Equal(6, busyPolls);
+        Assert.Equal(4, busyPolls);
 
         double postReadyMs = (Volatile.Read(ref retryReceivedAt) - Volatile.Read(ref readyReturnedAt)) * 1000.0 / Stopwatch.Frequency;
         Assert.True(
+            postReadyMs < UnityClient.ReadyRetryPacingCapMs,
+            $"Expected zero-sleep immediate return after BUSY -> READY transition (under {UnityClient.ReadyRetryPacingCapMs}ms cap), took {postReadyMs:F1} ms.");
+    }
+
+    [Fact]
+    public async Task WaitForActiveOperationAsync_WhenInitiallyReadyAfterRampedBackoff_CapsPacingDelay()
+    {
+        Assert.InRange(UnityClient.ReadyRetryPacingCapMs, 10, 25);
+
+        Directory.CreateDirectory(Path.Combine(_tempDir, "Temp"));
+        var resolver = new UnityPathResolver(_tempDir);
+        int coverageAttempts = 0;
+        int readyPolls = 0;
+        long lastReadyReturnedAt = 0;
+        long finalRetryReceivedAt = 0;
+
+        var transport = new StubSocketTransport((_, _, cmd, _, _) =>
+        {
+            if (cmd.StartsWith("GET_COVERAGE ", StringComparison.Ordinal))
+            {
+                int attempt = Interlocked.Increment(ref coverageAttempts);
+                if (attempt <= 6)
+                {
+                    // Simulates external Test Runner: command returns BUSY test while POLL_REFRESH reports READY.
+                    return Task.FromResult<string?>("BUSY test");
+                }
+
+                Volatile.Write(ref finalRetryReceivedAt, Stopwatch.GetTimestamp());
+                return Task.FromResult<string?>("SUCCESS {\"files\":[]}");
+            }
+
+            if (cmd == "POLL_REFRESH")
+            {
+                Interlocked.Increment(ref readyPolls);
+                Volatile.Write(ref lastReadyReturnedAt, Stopwatch.GetTimestamp());
+                return Task.FromResult<string?>("READY");
+            }
+
+            return Task.FromResult<string?>(null);
+        });
+
+        var client = new UnityClient(
+            new StubRunningProcessManager(resolver),
+            resolver,
+            NullLogger<UnityClient>.Instance,
+            socketTransport: transport,
+            options: new UnityClientOptions(PollIntervalMs: 1000));
+
+        var sw = Stopwatch.StartNew();
+        CoverageResult result = await client.GetCoverageAsync(["Assets/Scripts/Foo.cs"]);
+        sw.Stop();
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(7, coverageAttempts);
+        Assert.Equal(6, readyPolls);
+
+        double postReadyMs = (Volatile.Read(ref finalRetryReceivedAt) - Volatile.Read(ref lastReadyReturnedAt)) * 1000.0 / Stopwatch.Frequency;
+        Assert.True(
+            postReadyMs >= 5,
+            $"Expected capped pacing delay when first probe is already READY, took {postReadyMs:F1} ms.");
+        Assert.True(
             postReadyMs < 500,
             $"Expected capped post-READY pacing delay well under 1000ms PollIntervalMs, took {postReadyMs:F1} ms.");
+        Assert.True(
+            sw.ElapsedMilliseconds < 1000,
+            $"Expected 6 capped READY retries to complete well under 1000ms, took {sw.ElapsedMilliseconds} ms.");
+    }
+
+    [Fact]
+    public async Task WaitForActiveOperationAsync_DuringTestDrain_PollsTightlyWithoutBackoffOvershoot()
+    {
+        Directory.CreateDirectory(Path.Combine(_tempDir, "Temp"));
+        var resolver = new UnityPathResolver(_tempDir);
+        int coverageAttempts = 0;
+        int pollCount = 0;
+        long readyReturnedAt = 0;
+        long retryReceivedAt = 0;
+
+        var transport = new StubSocketTransport((_, _, cmd, _, _) =>
+        {
+            if (cmd.StartsWith("GET_COVERAGE ", StringComparison.Ordinal))
+            {
+                if (Interlocked.Increment(ref coverageAttempts) == 1)
+                {
+                    return Task.FromResult<string?>("BUSY test");
+                }
+
+                Volatile.Write(ref retryReceivedAt, Stopwatch.GetTimestamp());
+                return Task.FromResult<string?>("SUCCESS {\"files\":[]}");
+            }
+
+            if (cmd == "POLL_REFRESH")
+            {
+                if (Interlocked.Increment(ref pollCount) <= 6)
+                {
+                    return Task.FromResult<string?>("BUSY test");
+                }
+
+                Volatile.Write(ref readyReturnedAt, Stopwatch.GetTimestamp());
+                return Task.FromResult<string?>("READY");
+            }
+
+            return Task.FromResult<string?>(null);
+        });
+
+        var client = new UnityClient(
+            new StubRunningProcessManager(resolver),
+            resolver,
+            NullLogger<UnityClient>.Instance,
+            socketTransport: transport,
+            options: new UnityClientOptions(PollIntervalMs: 1000));
+
+        var sw = Stopwatch.StartNew();
+        CoverageResult result = await client.GetCoverageAsync(["Assets/Scripts/Foo.cs"]);
+        sw.Stop();
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, coverageAttempts);
+        Assert.Equal(7, pollCount);
+
+        // Standard AdaptiveBackoff across 6 busy polls with PollIntervalMs=1000 would sleep
+        // 10 + 25 + 50 + 100 + 250 + 1000 = 1435ms; tight drain polling stays at 10ms per poll.
+        Assert.True(
+            sw.ElapsedMilliseconds < 500,
+            $"Expected tight BUSY test drain polling well under 500ms, took {sw.ElapsedMilliseconds} ms.");
+
+        double postReadyMs = (Volatile.Read(ref retryReceivedAt) - Volatile.Read(ref readyReturnedAt)) * 1000.0 / Stopwatch.Frequency;
+        Assert.True(
+            postReadyMs < UnityClient.ReadyRetryPacingCapMs,
+            $"Expected immediate return on BUSY test -> READY transition, took {postReadyMs:F1} ms.");
     }
 
     private sealed class StubSocketTransport(Func<int, string, string, int, CancellationToken, Task<string?>> handler) : IUnitySocketTransport
