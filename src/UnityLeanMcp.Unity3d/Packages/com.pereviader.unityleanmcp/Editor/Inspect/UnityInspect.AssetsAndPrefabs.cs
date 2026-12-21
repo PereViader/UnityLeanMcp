@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -177,6 +178,42 @@ namespace UnityLeanMcp
             return null;
         }
 
+        // Conservative set of pure leaf asset extensions that cannot hold serialized Unity asset references.
+        // Never include reference-capable or scripted-importer container extensions such as
+        // .prefab, .unity, .mat, .asset, .controller, .overrideController, .playable, .anim,
+        // .fbx, .shader, .shadergraph, .uxml, .uss, .asmdef, .renderTexture, .psd, etc.
+        private static readonly HashSet<string> LeafAssetExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            // C# source scripts
+            ".cs",
+            // Raster textures / images
+            ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gif", ".tif", ".tiff", ".webp", ".exr", ".hdr",
+            // Audio clips
+            ".wav", ".mp3", ".ogg", ".aif", ".aiff", ".flac",
+            // Plain text and binary data assets
+            ".txt", ".json", ".bytes", ".xml", ".csv", ".md",
+            // Raw font files
+            ".ttf", ".otf"
+        };
+
+        private static bool IsPureLeafAssetPath(string normalizedPath)
+        {
+            int lastDot = normalizedPath.LastIndexOf('.');
+            if (lastDot < 0)
+            {
+                return false;
+            }
+
+            int lastSlash = normalizedPath.LastIndexOf('/');
+            if (lastDot < lastSlash)
+            {
+                return false;
+            }
+
+            string extension = normalizedPath.Substring(lastDot);
+            return LeafAssetExtensions.Contains(extension);
+        }
+
         private static bool TryResolveAssetPath(string inputPath, string missingDiagnostic, out string targetPath, out string error)
         {
             if (string.IsNullOrWhiteSpace(inputPath))
@@ -221,16 +258,19 @@ namespace UnityLeanMcp
                 targetPath = foundPath;
             }
 
-            UnityEngine.Object assetObj = null;
-            try { assetObj = AssetDatabase.LoadMainAssetAtPath(targetPath); } catch { }
-
             string guid = null;
             try { guid = AssetDatabase.AssetPathToGUID(targetPath); } catch { }
 
-            if (assetObj == null && string.IsNullOrEmpty(guid))
+            if (string.IsNullOrEmpty(guid))
             {
-                error = $"(Asset not found at path: \"{targetPath}\")";
-                return false;
+                UnityEngine.Object assetObj = null;
+                try { assetObj = AssetDatabase.LoadMainAssetAtPath(targetPath); } catch { }
+
+                if (assetObj == null)
+                {
+                    error = $"(Asset not found at path: \"{targetPath}\")";
+                    return false;
+                }
             }
 
             error = null;
@@ -294,6 +334,9 @@ namespace UnityLeanMcp
         /// </summary>
         public static string Referencers(string targetAssetPath, string searchFolder = "Assets", int maxItems = DefaultMaxItems)
         {
+            CancellationToken cancellationToken = OperationExecutionEngine.GetActiveOperationToken();
+            cancellationToken.ThrowIfCancellationRequested();
+
             maxItems = Math.Max(1, maxItems);
 
             if (!TryResolveAssetPath(targetAssetPath, "(Missing target asset path)", out string targetPath, out string error))
@@ -347,12 +390,16 @@ namespace UnityLeanMcp
 
             for (int i = 0; i < guids.Length; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 string rawPath = null;
                 try { rawPath = AssetDatabase.GUIDToAssetPath(guids[i]); } catch { }
                 if (string.IsNullOrEmpty(rawPath)) continue;
 
                 string candidatePath = rawPath.Replace('\\', '/');
                 if (!seenCandidates.Add(candidatePath)) continue;
+
+                if (IsPureLeafAssetPath(candidatePath)) continue;
 
                 bool isFolder = false;
                 try { isFolder = AssetDatabase.IsValidFolder(candidatePath); } catch { }
