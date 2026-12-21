@@ -97,6 +97,11 @@ namespace UnityLeanMcp
                 return "COMPILATION_ERROR";
             }
 
+            if (EditorWakeUpScheduler.IsTestRunnerCleanupDraining)
+            {
+                return "BUSY test";
+            }
+
             if (UnityLeanMcpServer.IsPlayModeActive)
             {
                 return "PLAYMODE";

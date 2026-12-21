@@ -25,6 +25,7 @@ namespace UnityLeanMcp
 
         internal static int PulseIntervalMs { get; set; } = DefaultPulseIntervalMs;
         internal static Action TickActionOverride { get; set; }
+        internal static bool IsTestRunnerCleanupDraining => s_DrainingTestRunnerCleanup;
 
         internal static bool IsPulseActive
         {

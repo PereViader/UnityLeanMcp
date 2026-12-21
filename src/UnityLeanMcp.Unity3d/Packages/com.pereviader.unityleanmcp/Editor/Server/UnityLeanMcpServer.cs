@@ -144,6 +144,7 @@ namespace UnityLeanMcp
             }
             UnityLeanMcpCompilationTracker.WriteActiveErrorsToFile();
             RunTestsHandler.MarkTransportInterruption(OperationStatus.Reloading);
+            RunTestsHandler.StopTestRunnerCleanupDrain();
             EditorWakeUpScheduler.Shutdown();
             StopServer();
         }
@@ -151,6 +152,7 @@ namespace UnityLeanMcp
         private static void OnEditorQuitting()
         {
             PlayModeStateTracker.UnsubscribeAndReset();
+            RunTestsHandler.StopTestRunnerCleanupDrain();
             EditorWakeUpScheduler.Shutdown();
             StopServer();
         }

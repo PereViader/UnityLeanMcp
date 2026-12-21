@@ -65,6 +65,7 @@ public class UnityClient : IUnityClient
         _logger.LogInformation("Waiting for active operation '{Kind}' (id: {OpId})...", kind, opId);
 
         int waitIteration = initialWaitIteration;
+        bool observedBusy = false;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -83,6 +84,7 @@ public class UnityClient : IUnityClient
                     (string.Equals(check, "PLAYMODE", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(check, "BUSY playmode", StringComparison.OrdinalIgnoreCase)))
                 {
+                    observedBusy = true;
                     await Task.Delay(delayMs, cancellationToken);
                     continue;
                 }
@@ -90,11 +92,16 @@ public class UnityClient : IUnityClient
                 var busy = ProtocolCodec.ParseBusyResponse(check);
                 if (!busy.isBusy)
                 {
-                    // External Test Runner and PlayMode transitions have no owned
-                    // result to poll; pace admission retries even when polling is idle.
-                    await Task.Delay(delayMs, cancellationToken);
+                    if (!observedBusy)
+                    {
+                        // External Test Runner and PlayMode transitions have no owned
+                        // result to poll; pace admission retries even when polling is idle.
+                        await Task.Delay(delayMs, cancellationToken);
+                    }
                     return;
                 }
+
+                observedBusy = true;
             }
 
             if (check == null && !_processManager.IsUnityRunning(out _)) return;
