@@ -51,15 +51,89 @@ namespace UnityLeanMcp
 
         private static readonly Regex ConsoleTimestampRegex = new Regex(
             @"^\[(\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?)\]\s*",
-            RegexOptions.CultureInvariant);
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         private static readonly Regex UnityStackFrameRegex = new Regex(
             @"^[A-Za-z_][A-Za-z0-9_.+<>`]*:[A-Za-z_][A-Za-z0-9_.+<>`]*\s*\(",
-            RegexOptions.CultureInvariant);
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
         private static readonly Regex StackFrameLocationRegex = new Regex(
             @"\(at\s+([^():\r\n]+):(\d+)\)\s*$",
-            RegexOptions.CultureInvariant);
+            RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        private readonly struct RawConsoleKey : IEquatable<RawConsoleKey>
+        {
+            public readonly ConsoleSeverity Severity;
+            public readonly string RawMessage;
+            public readonly int BodyOffset;
+            public readonly string RawFile;
+            public readonly int Line;
+
+            public RawConsoleKey(
+                ConsoleSeverity severity,
+                string rawMessage,
+                int bodyOffset,
+                string rawFile,
+                int line)
+            {
+                Severity = severity;
+                RawMessage = rawMessage ?? string.Empty;
+                BodyOffset = bodyOffset;
+                RawFile = rawFile ?? string.Empty;
+                Line = line;
+            }
+
+            public bool Equals(RawConsoleKey other)
+            {
+                if (Severity != other.Severity ||
+                    Line != other.Line ||
+                    (BodyOffset == 0) != (other.BodyOffset == 0) ||
+                    !string.Equals(RawFile, other.RawFile, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (BodyOffset == 0)
+                {
+                    return string.Equals(RawMessage, other.RawMessage, StringComparison.Ordinal);
+                }
+
+                int bodyLength = RawMessage.Length - BodyOffset;
+                int otherBodyLength = other.RawMessage.Length - other.BodyOffset;
+                return bodyLength == otherBodyLength &&
+                       string.CompareOrdinal(RawMessage, BodyOffset, other.RawMessage, other.BodyOffset, bodyLength) == 0;
+            }
+
+            public override bool Equals(object obj) => obj is RawConsoleKey other && Equals(other);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int hash = (int)Severity;
+                    int bodyHash = BodyOffset == 0
+                        ? StringComparer.Ordinal.GetHashCode(RawMessage)
+                        : ComputeOrdinalSliceHash(RawMessage, BodyOffset);
+                    hash = (hash * 397) ^ bodyHash;
+                    hash = (hash * 397) ^ StringComparer.Ordinal.GetHashCode(RawFile);
+                    hash = (hash * 397) ^ Line;
+                    return hash;
+                }
+            }
+
+            private static int ComputeOrdinalSliceHash(string value, int startIndex)
+            {
+                unchecked
+                {
+                    int hash = (int)2166136261;
+                    for (int i = startIndex; i < value.Length; i++)
+                    {
+                        hash = (hash ^ value[i]) * 16777619;
+                    }
+                    return hash;
+                }
+            }
+        }
 
         private readonly struct CollapsedConsoleKey : IEquatable<CollapsedConsoleKey>
         {
@@ -142,6 +216,10 @@ namespace UnityLeanMcp
             public readonly LinkedList<CollapsedConsoleEntry> CollapsedList = new LinkedList<CollapsedConsoleEntry>();
             public readonly Dictionary<CollapsedConsoleKey, LinkedListNode<CollapsedConsoleEntry>> NodeByKey =
                 new Dictionary<CollapsedConsoleKey, LinkedListNode<CollapsedConsoleEntry>>();
+            // Maps (severity, timestamp-stripped raw message, raw file, raw line) to the
+            // collapsed node, or null when a previously seen raw entry was excluded by filter.
+            public readonly Dictionary<RawConsoleKey, LinkedListNode<CollapsedConsoleEntry>> NodeByRawKey =
+                new Dictionary<RawConsoleKey, LinkedListNode<CollapsedConsoleEntry>>();
             public int TotalEntryCount;
             public int TotalErrors;
             public int TotalWarnings;
@@ -233,7 +311,7 @@ namespace UnityLeanMcp
                         int count = ReadEntryCount(api, i);
                         string rawMessage = api.ReadMessage(entryInstance);
 
-                        if (IsInternalHarnessLog(rawMessage))
+                        if (IsInternalHarnessLog(rawMessage, out Match timestampMatch))
                         {
                             IncrementSeverityCount(entrySeverity, count, ref state.SkippedInternalErrors, ref state.SkippedInternalWarnings, ref state.SkippedInternalLogs);
                             continue;
@@ -247,7 +325,7 @@ namespace UnityLeanMcp
                             continue;
                         }
 
-                        TryAddFilteredConsoleEntry(api, entryInstance, entrySeverity, count, rawMessage, filter, filterRegex, state);
+                        TryAddFilteredConsoleEntry(api, entryInstance, entrySeverity, count, rawMessage, timestampMatch, filter, filterRegex, state);
                     }
                 }
 
@@ -299,6 +377,7 @@ namespace UnityLeanMcp
             ConsoleSeverity entrySeverity,
             int count,
             string rawMessage,
+            Match timestampMatch,
             string filter,
             Regex filterRegex,
             ConsoleCollectionState state)
@@ -306,7 +385,24 @@ namespace UnityLeanMcp
             string rawFile = api.ReadFile(entryInstance);
             int line = api.ReadLine(entryInstance);
 
-            ExtractTimestampAndSplitMessage(rawMessage, out string timestamp, out string primaryMessage, out string stackTrace);
+            int bodyOffset = timestampMatch != null ? timestampMatch.Length : 0;
+            var rawKey = new RawConsoleKey(entrySeverity, rawMessage, bodyOffset, rawFile, line);
+            if (state.NodeByRawKey.TryGetValue(rawKey, out LinkedListNode<CollapsedConsoleEntry> cachedNode))
+            {
+                if (cachedNode != null)
+                {
+                    string cachedTimestamp = timestampMatch != null ? timestampMatch.Groups[1].Value : null;
+                    CollapseIntoExistingNode(state, cachedNode, count, cachedTimestamp);
+                }
+                return;
+            }
+
+            string timestamp = timestampMatch != null ? timestampMatch.Groups[1].Value : null;
+            string rawBody = bodyOffset > 0
+                ? rawMessage.Substring(bodyOffset)
+                : (rawMessage ?? string.Empty);
+
+            SplitMessageAndStackTrace(rawBody, out string primaryMessage, out string stackTrace);
 
             string normalizedFile = NormalizeConsoleFilePath(rawFile);
             if (string.IsNullOrEmpty(normalizedFile) && !string.IsNullOrEmpty(stackTrace))
@@ -319,20 +415,15 @@ namespace UnityLeanMcp
                 !MatchesWildcardOrSubstring(stackTrace, filter, filterRegex) &&
                 !MatchesWildcardOrSubstring(normalizedFile, filter, filterRegex))
             {
+                state.NodeByRawKey[rawKey] = null;
                 return;
             }
 
             var key = new CollapsedConsoleKey(entrySeverity, primaryMessage, stackTrace, normalizedFile, line);
             if (state.NodeByKey.TryGetValue(key, out LinkedListNode<CollapsedConsoleEntry> existingNode))
             {
-                CollapsedConsoleEntry existing = existingNode.Value;
-                existing.Count += count;
-                if (!string.IsNullOrEmpty(timestamp))
-                {
-                    existing.Timestamp = timestamp;
-                }
-                state.CollapsedList.Remove(existingNode);
-                state.CollapsedList.AddLast(existingNode);
+                CollapseIntoExistingNode(state, existingNode, count, timestamp);
+                state.NodeByRawKey[rawKey] = existingNode;
                 return;
             }
 
@@ -345,6 +436,27 @@ namespace UnityLeanMcp
                 timestamp,
                 count));
             state.NodeByKey[key] = node;
+            state.NodeByRawKey[rawKey] = node;
+        }
+
+        private static void CollapseIntoExistingNode(
+            ConsoleCollectionState state,
+            LinkedListNode<CollapsedConsoleEntry> existingNode,
+            int count,
+            string timestamp)
+        {
+            CollapsedConsoleEntry existing = existingNode.Value;
+            existing.Count += count;
+            if (!string.IsNullOrEmpty(timestamp))
+            {
+                existing.Timestamp = timestamp;
+            }
+
+            if (existingNode != state.CollapsedList.Last)
+            {
+                state.CollapsedList.Remove(existingNode);
+                state.CollapsedList.AddLast(existingNode);
+            }
         }
 
         private static string FormatEmptyConsoleResult(ConsoleCollectionState state, string uiFilterNote)
@@ -582,8 +694,9 @@ namespace UnityLeanMcp
             return ConsoleSeverity.Log;
         }
 
-        private static bool IsInternalHarnessLog(string rawMessage)
+        private static bool IsInternalHarnessLog(string rawMessage, out Match timestampMatch)
         {
+            timestampMatch = null;
             if (string.IsNullOrEmpty(rawMessage))
             {
                 return false;
@@ -597,44 +710,41 @@ namespace UnityLeanMcp
             if (rawMessage[0] == '[')
             {
                 Match tsMatch = ConsoleTimestampRegex.Match(rawMessage);
-                if (tsMatch.Success &&
-                    rawMessage.Length >= tsMatch.Length + InternalHarnessLogPrefix.Length &&
-                    string.CompareOrdinal(
-                        rawMessage,
-                        tsMatch.Length,
-                        InternalHarnessLogPrefix,
-                        0,
-                        InternalHarnessLogPrefix.Length) == 0)
+                if (tsMatch.Success)
                 {
-                    return true;
+                    timestampMatch = tsMatch;
+                    if (rawMessage.Length >= tsMatch.Length + InternalHarnessLogPrefix.Length &&
+                        string.CompareOrdinal(
+                            rawMessage,
+                            tsMatch.Length,
+                            InternalHarnessLogPrefix,
+                            0,
+                            InternalHarnessLogPrefix.Length) == 0)
+                    {
+                        return true;
+                    }
                 }
             }
 
             return false;
         }
 
-        private static void ExtractTimestampAndSplitMessage(
-            string rawMessage,
-            out string timestamp,
+        private static void SplitMessageAndStackTrace(
+            string rawBody,
             out string primaryMessage,
             out string stackTrace)
         {
-            timestamp = null;
             primaryMessage = string.Empty;
             stackTrace = string.Empty;
 
-            if (string.IsNullOrEmpty(rawMessage))
+            if (string.IsNullOrEmpty(rawBody))
             {
                 return;
             }
 
-            string normalized = rawMessage.Replace("\r\n", "\n").Replace('\r', '\n');
-            Match tsMatch = ConsoleTimestampRegex.Match(normalized);
-            if (tsMatch.Success)
-            {
-                timestamp = tsMatch.Groups[1].Value;
-                normalized = normalized.Substring(tsMatch.Length);
-            }
+            string normalized = rawBody.IndexOf('\r') >= 0
+                ? rawBody.Replace("\r\n", "\n").Replace('\r', '\n')
+                : rawBody;
 
             string[] lines = normalized.Split('\n');
             int stackStart = -1;

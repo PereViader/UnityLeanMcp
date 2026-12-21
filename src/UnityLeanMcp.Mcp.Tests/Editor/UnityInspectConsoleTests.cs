@@ -557,4 +557,114 @@ public class UnityInspectConsoleTests
         Assert.Equal(Inspect.DefaultWildcardRegexTimeout, regex.MatchTimeout);
         Assert.Null(Inspect.BuildConsoleFilterRegex("plainSubstring"));
     }
+
+    [Fact]
+    public void Console_FastPathDuplicatesWithVaryingTimestamps_PreservesLastTimestampAndMoveToEndOrder()
+    {
+        using var scope = new UnityInspectTestScope();
+        const string body = "Repeated tick failure\nUnityEngine.Debug:LogError (object)\nLoop:Tick () (at Assets/Scripts/Loop.cs:15)";
+        LogEntries.Entries.AddRange(new[]
+        {
+            new LogEntries.StubEntry { Message = $"[10:00:01.100] {body}", Mode = ModeScriptingError },
+            new LogEntries.StubEntry { Message = "[10:00:02.000] Intervening warning", Mode = ModeScriptingWarning },
+            new LogEntries.StubEntry { Message = $"[10:00:03.250] {body}", Mode = ModeScriptingError },
+            new LogEntries.StubEntry { Message = $"[10:00:04.999] {body}", Mode = ModeScriptingError }
+        });
+
+        string result = Inspect.Console();
+
+        Assert.Contains("Console entries (2 shown, 2 unique matched of 4 total; 3 error, 1 warning, 0 log):", result);
+        Assert.Contains("(x3) [10:00:04.999] [Error] Repeated tick failure (Assets/Scripts/Loop.cs:15)", result);
+        int warnIdx = result.IndexOf("[10:00:02.000] [Warning] Intervening warning", StringComparison.Ordinal);
+        int errIdx = result.IndexOf("(x3) [10:00:04.999] [Error] Repeated tick failure", StringComparison.Ordinal);
+        Assert.True(warnIdx >= 0 && errIdx > warnIdx);
+    }
+
+    [Fact]
+    public void Console_FastPathDuplicatesMixedTimestampAndUntimestamped_CollapsesAndRetainsNonEmptyTimestamp()
+    {
+        using var scope = new UnityInspectTestScope();
+        const string body = "Shared message\nSystem:Run () (at Assets/Scripts/System.cs:8)";
+        LogEntries.Entries.AddRange(new[]
+        {
+            new LogEntries.StubEntry { Message = $"[12:34:56.789] {body}", Mode = ModeScriptingWarning },
+            new LogEntries.StubEntry { Message = "Other log", Mode = ModeScriptingLog },
+            new LogEntries.StubEntry { Message = body, Mode = ModeScriptingWarning },
+            new LogEntries.StubEntry { Message = body, Mode = ModeScriptingWarning }
+        });
+
+        string result = Inspect.Console();
+
+        Assert.Contains("Console entries (2 shown, 2 unique matched of 4 total; 0 error, 3 warning, 1 log):", result);
+        Assert.Contains("(x3) [12:34:56.789] [Warning] Shared message (Assets/Scripts/System.cs:8)", result);
+        int logIdx = result.IndexOf("[Log] Other log", StringComparison.Ordinal);
+        int warnIdx = result.IndexOf("(x3) [12:34:56.789] [Warning] Shared message", StringComparison.Ordinal);
+        Assert.True(logIdx >= 0 && warnIdx > logIdx);
+    }
+
+    [Fact]
+    public void Console_FastPathDuplicatesWithDifferentRawPathsAndLineEndings_CollapseIntoSameEntry()
+    {
+        using var scope = new UnityInspectTestScope();
+        LogEntries.Entries.AddRange(new[]
+        {
+            new LogEntries.StubEntry
+            {
+                Message = "[08:00:01] Same issue\r\nWorker:Step () (at Assets/Scripts/Worker.cs:30)",
+                File = @"C:\Repo\Assets\Scripts\Worker.cs",
+                Line = 30,
+                Mode = ModeScriptingError
+            },
+            new LogEntries.StubEntry
+            {
+                Message = "[08:00:02] Same issue\nWorker:Step () (at Assets/Scripts/Worker.cs:30)",
+                File = "Assets/Scripts/Worker.cs",
+                Line = 30,
+                Mode = ModeScriptingError
+            },
+            new LogEntries.StubEntry
+            {
+                Message = "[08:00:03] Same issue\r\nWorker:Step () (at Assets/Scripts/Worker.cs:30)",
+                File = @"C:\Repo\Assets\Scripts\Worker.cs",
+                Line = 30,
+                Mode = ModeScriptingError
+            }
+        });
+
+        string result = Inspect.Console();
+
+        Assert.Contains("Console entries (1 shown, 1 unique matched of 3 total; 3 error, 0 warning, 0 log):", result);
+        Assert.Contains("(x3) [08:00:03] [Error] Same issue (Assets/Scripts/Worker.cs:30)", result);
+    }
+
+    [Fact]
+    public void Console_FastPathFilteredOutDuplicatesAndBracketNonTimestamps_PreserveTotalsAndTags()
+    {
+        using var scope = new UnityInspectTestScope();
+        for (int i = 0; i < 100; i++)
+        {
+            LogEntries.Entries.Add(new LogEntries.StubEntry
+            {
+                Message = "[NoiseTag] Repeated background tick\nBg:Tick () (at Assets/Scripts/Bg.cs:5)",
+                Mode = ModeScriptingLog
+            });
+        }
+
+        LogEntries.Entries.Add(new LogEntries.StubEntry
+        {
+            Message = "[Subsystem] Important event",
+            Mode = ModeScriptingWarning
+        });
+        LogEntries.Entries.Add(new LogEntries.StubEntry
+        {
+            Message = "[Subsystem] Important event",
+            Mode = ModeScriptingWarning
+        });
+
+        string result = Inspect.Console(filter: "*Important*");
+
+        Assert.Contains("Console entries (1 shown, 1 unique matched of 102 total; 0 error, 2 warning, 100 log):", result);
+        Assert.Contains("(x2) [Warning] [Subsystem] Important event", result);
+        Assert.DoesNotContain("[NoiseTag]", result);
+    }
 }
