@@ -197,7 +197,7 @@ namespace UnityLeanMcp
             sb.Append(']');
         }
 
-        private static void WriteString(StringBuilder sb, string value)
+        internal static void WriteString(StringBuilder sb, string value)
         {
             sb.Append('"');
             for (int i = 0; i < value.Length; i++)

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Threading;
 using UnityEditor;
 using UnityEditor.TestTools.TestRunner.Api;
@@ -13,8 +15,22 @@ namespace UnityLeanMcp
         private sealed class CachedRunSnapshot
         {
             public readonly UnityTestRunState State;
-            public readonly string Json;
-            public CachedRunSnapshot(UnityTestRunState state, string json) { State = state; Json = json; }
+            private string m_Json;
+
+            public CachedRunSnapshot(UnityTestRunState state)
+            {
+                State = state;
+            }
+
+            public string GetOrCreateJson()
+            {
+                string json = Volatile.Read(ref m_Json);
+                if (json != null)
+                    return json;
+
+                json = SerializeRunStateCompactJson(State);
+                return Interlocked.CompareExchange(ref m_Json, json, null) ?? json;
+            }
         }
 
         private static CachedRunSnapshot s_CachedRunSnapshot;
@@ -38,13 +54,70 @@ namespace UnityLeanMcp
                 return;
             }
 
-            Volatile.Write(ref s_CachedRunSnapshot, new CachedRunSnapshot(state, JsonUtility.ToJson(state)));
+            Volatile.Write(ref s_CachedRunSnapshot, new CachedRunSnapshot(state));
+        }
+
+        internal static string SerializeRunStateCompactJson(UnityTestRunState state)
+        {
+            var sb = new StringBuilder(256);
+            sb.Append("{\"runId\":");
+            UnityLeanJson.WriteString(sb, state.runId ?? "");
+            sb.Append(",\"mode\":");
+            UnityLeanJson.WriteString(sb, state.mode ?? "");
+            sb.Append(",\"testNames\":");
+            WriteJsonStringArray(sb, state.testNames);
+            sb.Append(",\"groupNames\":");
+            WriteJsonStringArray(sb, state.groupNames);
+            sb.Append(",\"categoryNames\":");
+            WriteJsonStringArray(sb, state.categoryNames);
+            sb.Append(",\"assemblyNames\":");
+            WriteJsonStringArray(sb, state.assemblyNames);
+            sb.Append(",\"coverage\":");
+            sb.Append(state.coverage ? "true" : "false");
+            sb.Append(",\"status\":");
+            UnityLeanJson.WriteString(sb, state.status ?? "");
+            sb.Append(",\"jobGuid\":");
+            UnityLeanJson.WriteString(sb, state.jobGuid ?? "");
+            sb.Append(",\"startedUtc\":");
+            UnityLeanJson.WriteString(sb, state.startedUtc ?? "");
+            sb.Append(",\"totalTests\":");
+            sb.Append(state.totalTests.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"completedTests\":");
+            sb.Append(state.completedTests.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"passCount\":");
+            sb.Append(state.passCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"failCount\":");
+            sb.Append(state.failCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"skipCount\":");
+            sb.Append(state.skipCount.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"currentTestName\":");
+            UnityLeanJson.WriteString(sb, state.currentTestName ?? "");
+            sb.Append('}');
+            return sb.ToString();
+        }
+
+        private static void WriteJsonStringArray(StringBuilder sb, string[] values)
+        {
+            if (values == null || values.Length == 0)
+            {
+                sb.Append("[]");
+                return;
+            }
+
+            sb.Append('[');
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (i > 0)
+                    sb.Append(',');
+                UnityLeanJson.WriteString(sb, values[i] ?? "");
+            }
+            sb.Append(']');
         }
 
         private static string[] CloneStringArray(string[] source) =>
             source == null ? null : (string[])source.Clone();
 
-        private static UnityTestRunState CloneRunningState(UnityTestRunState source)
+        private static UnityTestRunState CloneRunningState(UnityTestRunState source, bool cloneFilterArrays = true)
         {
             if (source == null)
                 return null;
@@ -53,10 +126,10 @@ namespace UnityLeanMcp
             {
                 runId = source.runId,
                 mode = source.mode,
-                testNames = CloneStringArray(source.testNames),
-                groupNames = CloneStringArray(source.groupNames),
-                categoryNames = CloneStringArray(source.categoryNames),
-                assemblyNames = CloneStringArray(source.assemblyNames),
+                testNames = cloneFilterArrays ? CloneStringArray(source.testNames) : source.testNames,
+                groupNames = cloneFilterArrays ? CloneStringArray(source.groupNames) : source.groupNames,
+                categoryNames = cloneFilterArrays ? CloneStringArray(source.categoryNames) : source.categoryNames,
+                assemblyNames = cloneFilterArrays ? CloneStringArray(source.assemblyNames) : source.assemblyNames,
                 coverage = source.coverage,
                 status = source.status,
                 jobGuid = source.jobGuid,
@@ -84,7 +157,7 @@ namespace UnityLeanMcp
             UnityCommandGate.IsOwnedBy(runId, OperationKinds.Test) &&
             !UnityCommandGate.HasPendingResult(runId);
 
-        private static bool TryUpdateRunningState(string runId, Action<UnityTestRunState> update, string actionDesc, bool persistToDisk = true)
+        private static bool TryUpdateRunningState(string runId, Action<UnityTestRunState> update, string actionDesc)
         {
             if (string.IsNullOrEmpty(runId) || !UnityCommandGate.IsOwnedBy(runId, OperationKinds.Test))
                 return false;
@@ -96,9 +169,6 @@ namespace UnityLeanMcp
             var next = CloneRunningState(current);
             update(next);
             PublishCachedRunState(next);
-
-            if (!persistToDisk)
-                return true;
 
             try
             {
@@ -140,7 +210,7 @@ namespace UnityLeanMcp
                 if (state == null || state.runId != activeOpId)
                     return null;
 
-                var newSnapshot = new CachedRunSnapshot(state, JsonUtility.ToJson(state));
+                var newSnapshot = new CachedRunSnapshot(state);
                 var published = Interlocked.CompareExchange(ref s_CachedRunSnapshot, newSnapshot, null);
                 return (published ?? newSnapshot).State;
             }
@@ -152,8 +222,9 @@ namespace UnityLeanMcp
         }
 
         /// <summary>
-        /// Worker-thread-safe reader for POLL_TESTS. Uses pre-serialized JSON
-        /// published on the main thread, and falls back to managed JSON parsing
+        /// Worker-thread-safe reader for POLL_TESTS. Lazily serializes the
+        /// immutable-by-convention cached snapshot using the managed JSON
+        /// writer (cached per snapshot), and falls back to managed JSON parsing
         /// on cache miss without calling JsonUtility or Unity logging.
         /// </summary>
         internal static bool TryReadRunningStateJson(string operationId, out string json)
@@ -164,9 +235,11 @@ namespace UnityLeanMcp
             {
                 if (!string.IsNullOrEmpty(operationId) && snapshot.State.runId != operationId)
                     return false;
-                if (!string.IsNullOrEmpty(snapshot.Json))
+
+                string cachedJson = snapshot.GetOrCreateJson();
+                if (!string.IsNullOrEmpty(cachedJson))
                 {
-                    json = snapshot.Json;
+                    json = cachedJson;
                     return true;
                 }
             }
@@ -219,18 +292,24 @@ namespace UnityLeanMcp
 
         internal static void UpdateTestRunProgress(string runId, int totalTests, int completedTests, int passCount, int failCount, int skipCount, string currentTestName, string status = null)
         {
-            TryUpdateRunningState(runId, next =>
-            {
-                if (!string.IsNullOrEmpty(status))
-                    next.status = status;
-                next.totalTests = totalTests;
-                next.completedTests = completedTests;
-                next.passCount = passCount;
-                next.failCount = failCount;
-                next.skipCount = skipCount;
-                if (currentTestName != null)
-                    next.currentTestName = currentTestName;
-            }, null, persistToDisk: false);
+            if (string.IsNullOrEmpty(runId) || !UnityCommandGate.IsOwnedBy(runId, OperationKinds.Test))
+                return;
+
+            var current = ReadRunningState();
+            if (current == null || current.runId != runId)
+                return;
+
+            var next = CloneRunningState(current, cloneFilterArrays: false);
+            if (!string.IsNullOrEmpty(status))
+                next.status = status;
+            next.totalTests = totalTests;
+            next.completedTests = completedTests;
+            next.passCount = passCount;
+            next.failCount = failCount;
+            next.skipCount = skipCount;
+            if (currentTestName != null)
+                next.currentTestName = currentTestName;
+            PublishCachedRunState(next);
         }
 
         private static void PublishTerminalResult(string resultState, string message, string targetRunId, bool requireCancellation = false)
