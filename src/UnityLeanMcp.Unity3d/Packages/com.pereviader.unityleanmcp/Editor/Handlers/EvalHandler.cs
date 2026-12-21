@@ -17,12 +17,12 @@ namespace UnityLeanMcp
         public bool AllowsPendingRefreshInPlayMode => true;
         private readonly struct CompiledSnippetEntry
         {
-            public readonly MethodInfo ExecuteMethod;
+            public readonly Func<CancellationToken, object> ExecuteDelegate;
             public readonly bool IsVoidStatement;
 
-            public CompiledSnippetEntry(MethodInfo executeMethod, bool isVoidStatement)
+            public CompiledSnippetEntry(Func<CancellationToken, object> executeDelegate, bool isVoidStatement)
             {
-                ExecuteMethod = executeMethod;
+                ExecuteDelegate = executeDelegate;
                 IsVoidStatement = isVoidStatement;
             }
         }
@@ -142,12 +142,12 @@ namespace UnityLeanMcp
                     return;
                 }
 
-                // Resolve cached or newly compiled snippet runner method
-                MethodInfo execMethod;
+                // Resolve cached or newly compiled snippet runner delegate
+                Func<CancellationToken, object> executeDelegate;
                 bool isVoidStatement;
                 List<string> errors;
 
-                if (!TryGetOrCompileSnippet(rawCode, out execMethod, out isVoidStatement, out errors) || execMethod == null)
+                if (!TryGetOrCompileSnippet(rawCode, out executeDelegate, out isVoidStatement, out errors) || executeDelegate == null)
                 {
                     string combinedErrors = string.Join("\n", errors);
                     OperationExecutionEngine.FinishOperation(operationId, OperationKinds.Eval, resultFilePath, false, combinedErrors, 0, null, null);
@@ -181,7 +181,7 @@ namespace UnityLeanMcp
                     operationKind: OperationKinds.Eval,
                     resultFilePath: resultFilePath,
                     isVoid: isVoidStatement,
-                    invoker: ct => execMethod.Invoke(null, new object[] { ct }),
+                    invoker: executeDelegate,
                     canCancel: true
                 );
             }
@@ -201,18 +201,18 @@ namespace UnityLeanMcp
             }
         }
 
-        internal static bool TryGetOrCompileSnippet(string rawCode, out MethodInfo execMethod, out bool isVoidStatement, out List<string> errors)
+        internal static bool TryGetOrCompileSnippet(string rawCode, out Func<CancellationToken, object> executeDelegate, out bool isVoidStatement, out List<string> errors)
         {
             string cacheKey = rawCode ?? "";
-            if (s_SnippetCache.TryGetValue(cacheKey, out var cached) && cached.ExecuteMethod != null)
+            if (s_SnippetCache.TryGetValue(cacheKey, out var cached) && cached.ExecuteDelegate != null)
             {
-                execMethod = cached.ExecuteMethod;
+                executeDelegate = cached.ExecuteDelegate;
                 isVoidStatement = cached.IsVoidStatement;
                 errors = new List<string>();
                 return true;
             }
 
-            execMethod = null;
+            executeDelegate = null;
             byte[] assemblyBytes;
             if (!TryCompileSnippet(cacheKey, out assemblyBytes, out isVoidStatement, out errors) || assemblyBytes == null)
             {
@@ -226,13 +226,14 @@ namespace UnityLeanMcp
                 throw new Exception("Evaluation runner type could not be loaded from dynamic assembly.");
             }
 
-            execMethod = runnerType.GetMethod("Execute", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo execMethod = runnerType.GetMethod("Execute", BindingFlags.Public | BindingFlags.Static);
             if (execMethod == null)
             {
                 throw new Exception("Evaluation runner execute method not found.");
             }
 
-            s_SnippetCache[cacheKey] = new CompiledSnippetEntry(execMethod, isVoidStatement);
+            executeDelegate = (Func<CancellationToken, object>)Delegate.CreateDelegate(typeof(Func<CancellationToken, object>), execMethod);
+            s_SnippetCache[cacheKey] = new CompiledSnippetEntry(executeDelegate, isVoidStatement);
             return true;
         }
 

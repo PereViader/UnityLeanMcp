@@ -220,29 +220,7 @@ namespace UnityLeanMcp
             System.Diagnostics.Stopwatch stopwatch,
             ConsoleLogCapture logCapture)
         {
-            // Check if rawResult is a ValueTask or ValueTask<T>
-            if (rawResult != null)
-            {
-                Type resultType = rawResult.GetType();
-                if (resultType.FullName != null && resultType.FullName.StartsWith("System.Threading.Tasks.ValueTask", StringComparison.Ordinal))
-                {
-                    var asTaskMethod = resultType.GetMethod("AsTask", BindingFlags.Public | BindingFlags.Instance);
-                    if (asTaskMethod != null && asTaskMethod.GetParameters().Length == 0 && typeof(Task).IsAssignableFrom(asTaskMethod.ReturnType))
-                    {
-                        try
-                        {
-                            rawResult = asTaskMethod.Invoke(rawResult, null);
-                        }
-                        catch (Exception ex)
-                        {
-                            FailWithException(ex, operationId, operationKind, resultFilePath, stopwatch, logCapture);
-                            return;
-                        }
-                    }
-                }
-            }
-
-            // Check if rawResult is a Task
+            // Check if rawResult is a Task first (common eval path; avoids GetType().FullName on Task instances)
             if (rawResult is Task innerTask)
             {
                 if (!innerTask.IsCompleted)
@@ -268,6 +246,33 @@ namespace UnityLeanMcp
 
                 UnwrapCompletedTask(innerTask, operationId, operationKind, resultFilePath, isVoid, stopwatch, logCapture);
                 return;
+            }
+
+            // Check if rawResult is a ValueTask or ValueTask<T>
+            if (rawResult != null)
+            {
+                Type resultType = rawResult.GetType();
+                if (resultType.FullName != null && resultType.FullName.StartsWith("System.Threading.Tasks.ValueTask", StringComparison.Ordinal))
+                {
+                    var asTaskMethod = resultType.GetMethod("AsTask", BindingFlags.Public | BindingFlags.Instance);
+                    if (asTaskMethod != null && asTaskMethod.GetParameters().Length == 0 && typeof(Task).IsAssignableFrom(asTaskMethod.ReturnType))
+                    {
+                        try
+                        {
+                            rawResult = asTaskMethod.Invoke(rawResult, null);
+                            if (rawResult is Task convertedTask)
+                            {
+                                UnwrapAndFinish(convertedTask, operationId, operationKind, resultFilePath, isVoid, stopwatch, logCapture);
+                                return;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            FailWithException(ex, operationId, operationKind, resultFilePath, stopwatch, logCapture);
+                            return;
+                        }
+                    }
+                }
             }
 
             // Not a task, finish directly
@@ -330,10 +335,16 @@ namespace UnityLeanMcp
             }
 
             // Check if generic Task<T>
-            Type tType = innerTask.GetType();
-            PropertyInfo resultProp = null;
             if (!isVoid)
             {
+                if (innerTask is Task<object> objTask)
+                {
+                    UnwrapAndFinish(objTask.Result, operationId, operationKind, resultFilePath, isVoid, stopwatch, logCapture);
+                    return;
+                }
+
+                Type tType = innerTask.GetType();
+                PropertyInfo resultProp = null;
                 Type cur = tType;
                 while (cur != null && cur != typeof(object))
                 {
@@ -348,22 +359,21 @@ namespace UnityLeanMcp
                     }
                     cur = cur.BaseType;
                 }
+
+                if (resultProp != null)
+                {
+                    object innerVal = resultProp.GetValue(innerTask);
+                    UnwrapAndFinish(innerVal, operationId, operationKind, resultFilePath, isVoid, stopwatch, logCapture);
+                    return;
+                }
             }
 
-            if (resultProp != null)
-            {
-                object innerVal = resultProp.GetValue(innerTask);
-                UnwrapAndFinish(innerVal, operationId, operationKind, resultFilePath, isVoid, stopwatch, logCapture);
-            }
-            else
-            {
-                // Non-generic Task (void completion)
-                stopwatch.Stop();
-                double duration = stopwatch.Elapsed.TotalSeconds;
-                var logs = logCapture.GetLogs();
-                DisposeCapture(logCapture);
-                FinishOperation(operationId, operationKind, resultFilePath, true, "", duration, null, logs);
-            }
+            // Non-generic Task (void completion)
+            stopwatch.Stop();
+            double duration = stopwatch.Elapsed.TotalSeconds;
+            var logs = logCapture.GetLogs();
+            DisposeCapture(logCapture);
+            FinishOperation(operationId, operationKind, resultFilePath, true, "", duration, null, logs);
         }
 
         public static void FinishOperation(

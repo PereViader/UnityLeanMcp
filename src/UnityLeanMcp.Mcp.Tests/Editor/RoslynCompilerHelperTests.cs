@@ -451,6 +451,102 @@ public sealed class RoslynCompilerHelperTests
         }
     }
 
+    [Fact]
+    public void RoslynReflectionHost_BuildDefaultArgumentTemplate_ClonesSafelyPerInvocation()
+    {
+        var singleParamMethod = typeof(SampleDefaultArgTargets).GetMethod(nameof(SampleDefaultArgTargets.SingleParam))!;
+        object[]? singleTemplate = UnityLeanMcp.RoslynReflectionHost.BuildDefaultArgumentTemplate(singleParamMethod);
+        Assert.NotNull(singleTemplate);
+        Assert.Single(singleTemplate!);
+
+        object[] singleArgs = UnityLeanMcp.RoslynReflectionHost.CreateInvocationArguments(singleTemplate, "hello");
+        Assert.Single(singleArgs);
+        Assert.Equal("hello", singleArgs[0]);
+        Assert.Null(singleTemplate[0]);
+
+        var multiParamMethod = typeof(SampleDefaultArgTargets).GetMethod(nameof(SampleDefaultArgTargets.MultiParam))!;
+        object[]? multiTemplate = UnityLeanMcp.RoslynReflectionHost.BuildDefaultArgumentTemplate(multiParamMethod);
+        Assert.NotNull(multiTemplate);
+        Assert.Equal(4, multiTemplate!.Length);
+        Assert.Null(multiTemplate[0]);
+        Assert.Equal(42, multiTemplate[1]);
+        Assert.Equal(default(System.Threading.CancellationToken), multiTemplate[2]);
+        Assert.Null(multiTemplate[3]);
+
+        object[] firstCallArgs = UnityLeanMcp.RoslynReflectionHost.CreateInvocationArguments(multiTemplate, "first");
+        object[] secondCallArgs = UnityLeanMcp.RoslynReflectionHost.CreateInvocationArguments(multiTemplate, "second");
+
+        Assert.NotSame(firstCallArgs, secondCallArgs);
+        Assert.Equal("first", firstCallArgs[0]);
+        Assert.Equal("second", secondCallArgs[0]);
+        Assert.Null(multiTemplate[0]);
+        Assert.Equal("first:42:False:", multiParamMethod.Invoke(null, firstCallArgs));
+        Assert.Equal("second:42:False:", multiParamMethod.Invoke(null, secondCallArgs));
+    }
+
+    [Fact]
+    public void RoslynSyntaxInspector_SubstringPreFilters_ShortCircuitWhenKeywordsAbsent()
+    {
+        string originalContentsPath = UnityEditor.EditorApplication.applicationContentsPath;
+        try
+        {
+            UnityEditor.EditorApplication.applicationContentsPath = Path.Combine(
+                Path.GetTempPath(),
+                "unity_roslyn_prefilter_" + Guid.NewGuid().ToString("N"));
+            UnityLeanMcp.RoslynCompilerHelper.ResetState();
+
+            string voidSnippet = "int x = 1 + 2;\nUnityEngine.Debug.Log(x);";
+            bool extracted = UnityLeanMcp.RoslynCompilerHelper.ExtractUsingDirectives(
+                voidSnippet,
+                out var usings,
+                out var body);
+
+            Assert.False(extracted);
+            Assert.Empty(usings);
+            Assert.Equal(voidSnippet, body);
+            Assert.False(UnityLeanMcp.RoslynCompilerHelper.HasTopLevelValueReturn(body, alreadyCleaned: true));
+        }
+        finally
+        {
+            UnityEditor.EditorApplication.applicationContentsPath = originalContentsPath;
+            UnityLeanMcp.RoslynCompilerHelper.ResetState();
+        }
+    }
+
+    [Fact]
+    public void RoslynReflectionHost_ResetState_ClearsCachedTemplatesAndReflectionHandles()
+    {
+        UnityLeanMcp.RoslynReflectionHost.ResetState();
+
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.ParseTextDefaultArgsTemplate);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.CreateFromFileDefaultArgsTemplate);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.EmitDefaultArgsTemplate);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.GetRootInvokeArgs);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.DescendantNodesInvokeArgs);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.EmitResultSuccessProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.EmitResultDiagnosticsProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.SyntaxNodeSpanProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.SyntaxNodeParentProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.TextSpanStartProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.TextSpanLengthProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.ReturnStatementExpressionProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.MethodDeclarationIdentifierProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.UsingDirectiveSyntaxType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.ReturnStatementSyntaxType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.MethodDeclarationSyntaxType);
+    }
+
+    private static class SampleDefaultArgTargets
+    {
+        public static string SingleParam(string value) => value;
+
+        public static string MultiParam(
+            string value,
+            int count = 42,
+            System.Threading.CancellationToken token = default,
+            string? label = null) => $"{value}:{count}:{token.IsCancellationRequested}:{label}";
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         int count = 0;
