@@ -52,10 +52,9 @@ if (string.IsNullOrWhiteSpace(projectPath))
 
 string resolvedProjectRoot = Path.GetFullPath(projectPath);
 
-var builder = Host.CreateApplicationBuilder(args);
+var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { Args = args });
 
 // Direct all console logging to stderr to prevent log pollution on stdout (used by MCP stdio transport)
-builder.Logging.ClearProviders();
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 
 builder.Services.AddSingleton<IUnityPathResolver>(new UnityPathResolver(resolvedProjectRoot));

@@ -28,6 +28,8 @@ namespace UnityLeanMcp
         private static volatile bool _shutdownRequested;
         private static volatile bool _isReloading;
         private static readonly ManualResetEvent s_ShutdownEvent = new ManualResetEvent(false);
+        private static readonly UTF8Encoding s_Utf8NoBom = new UTF8Encoding(false);
+        private static readonly ConcurrentDictionary<object, byte> s_PendingDispatchWaiters = new ConcurrentDictionary<object, byte>();
         private static readonly ConcurrentDictionary<TcpClient, byte> s_ActiveClients = new ConcurrentDictionary<TcpClient, byte>();
 
         public static bool IsRunning => _isRunning;
@@ -172,6 +174,8 @@ namespace UnityLeanMcp
                 listener = _tcpListener;
             }
 
+            SignalPendingDispatchWaiters();
+
             EditorWakeUpScheduler.Shutdown();
             UnityLeanMcpDispatcher.Clear();
 
@@ -218,7 +222,8 @@ namespace UnityLeanMcp
             TcpListener listener = null;
             try
             {
-                int stickyPort = s_PreferredPort > AnyAvailablePort ? s_PreferredPort : PortFileStore.Read();
+                int previousPreferredPort = s_PreferredPort;
+                int stickyPort = previousPreferredPort > AnyAvailablePort ? previousPreferredPort : PortFileStore.Read();
                 if (IsShuttingDown())
                 {
                     return;
@@ -237,7 +242,10 @@ namespace UnityLeanMcp
 
                 int port = ((IPEndPoint) listener.LocalEndpoint).Port;
                 s_PreferredPort = port;
-                UnityLeanMcpDispatcher.Enqueue(() => PortFileStore.SavePreferredPort(port));
+                if (port != previousPreferredPort)
+                {
+                    UnityLeanMcpDispatcher.Enqueue(() => PortFileStore.SavePreferredPort(port));
+                }
 
                 while (!IsShuttingDown() && !PortFileStore.Write(port))
                 {
@@ -358,6 +366,7 @@ namespace UnityLeanMcp
                 }
 
                 s_ShutdownEvent.Set();
+                SignalPendingDispatchWaiters();
             }
         }
 
@@ -447,13 +456,15 @@ namespace UnityLeanMcp
                     return;
                 }
 
-                if (!RunTestsHandler.TryGetTestRunnerActiveState(out bool testRunActive) || testRunActive)
+                bool isPlayingOrChanging = EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode;
+                if ((isPlayingOrChanging || !handler.IsMutating) &&
+                    (!RunTestsHandler.TryGetTestRunnerActiveState(out bool testRunActive) || testRunActive))
                 {
                     writer.WriteLine("BUSY test");
                     return;
                 }
 
-                if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
+                if (isPlayingOrChanging)
                 {
                     // This command has not been accepted. Do not retain an action across
                     // exit: its domain may disappear, or the caller may cancel meanwhile.
@@ -486,10 +497,9 @@ namespace UnityLeanMcp
                 client.SendTimeout = 5000;
                 using NetworkStream stream = client.GetStream();
                 using StreamReader reader = new(stream, Encoding.UTF8);
-                // We use new UTF8Encoding(false) to disable emitting a UTF-8 Byte Order Mark (BOM).
-                // Emitting a BOM (\xEF\xBB\xBF in bytes) is non-standard for sockets and would be prepended
-                // to our responses, breaking string comparisons (e.g. [ "$response" = "READY" ]) in the bash script.
-                using StreamWriter writer = new(stream, new UTF8Encoding(false));
+                // Reuse a cached UTF8Encoding(false) to disable emitting a UTF-8 Byte Order Mark (BOM)
+                // without allocating a new encoding instance per connection.
+                using StreamWriter writer = new(stream, s_Utf8NoBom);
                 writer.AutoFlush = true;
 
                 try
@@ -538,14 +548,20 @@ namespace UnityLeanMcp
                     }
                     else
                     {
-                        var finishedEvent = new ManualResetEventSlim(false);
                         object completionLock = new object();
+                        bool isFinished = false;
                         bool isDisposed = false;
                         bool isExecuting = false;
                         Exception dispatchException = null;
 
+                        s_PendingDispatchWaiters.TryAdd(completionLock, 0);
                         try
                         {
+                            if (IsShuttingDown())
+                            {
+                                return;
+                            }
+
                             UnityLeanMcpDispatcher.Enqueue(() =>
                             {
                                 bool started = false;
@@ -572,16 +588,14 @@ namespace UnityLeanMcp
                                 {
                                     lock (completionLock)
                                     {
-                                        if (started || !isDisposed)
-                                        {
-                                            try { finishedEvent.Set(); } catch (ObjectDisposedException) { }
-                                        }
+                                        isFinished = true;
+                                        Monitor.PulseAll(completionLock);
                                     }
                                 }
 
                                 // EditorApplication.Exit runs Mono domain unload synchronously on the
                                 // main thread and does not return. Call it only after signaling
-                                // finishedEvent so the requesting worker thread is never left blocked
+                                // completion so the requesting worker thread is never left blocked
                                 // inside its finally block where Mono cannot abort it.
                                 if (started && handler.IsExitCommand)
                                 {
@@ -589,10 +603,15 @@ namespace UnityLeanMcp
                                 }
                             });
 
-                            WaitHandle[] requestWaitHandles = { finishedEvent.WaitHandle, s_ShutdownEvent };
-                            int completedIndex = WaitHandle.WaitAny(requestWaitHandles);
+                            lock (completionLock)
+                            {
+                                while (!isFinished && !IsShuttingDown())
+                                {
+                                    Monitor.Wait(completionLock);
+                                }
+                            }
 
-                            if (completedIndex == 1 || s_ShutdownEvent.WaitOne(0) || IsShuttingDown())
+                            if (IsShuttingDown())
                             {
                                 return;
                             }
@@ -603,19 +622,15 @@ namespace UnityLeanMcp
                         }
                         finally
                         {
-                            bool waitForExecution;
+                            s_PendingDispatchWaiters.TryRemove(completionLock, out _);
                             lock (completionLock)
                             {
-                                waitForExecution = isExecuting;
                                 isDisposed = true;
+                                while (isExecuting && !isFinished)
+                                {
+                                    Monitor.Wait(completionLock);
+                                }
                             }
-
-                            if (waitForExecution)
-                            {
-                                finishedEvent.Wait();
-                            }
-
-                            finishedEvent.Dispose();
                         }
                     }
                 }
@@ -655,6 +670,17 @@ namespace UnityLeanMcp
         private static bool IsShuttingDown()
         {
             return _shutdownRequested || _isReloading || !_isRunning;
+        }
+
+        private static void SignalPendingDispatchWaiters()
+        {
+            foreach (object waiterLock in s_PendingDispatchWaiters.Keys)
+            {
+                lock (waiterLock)
+                {
+                    Monitor.PulseAll(waiterLock);
+                }
+            }
         }
 
         private static void LogUnexpectedException(string context, Exception exception)

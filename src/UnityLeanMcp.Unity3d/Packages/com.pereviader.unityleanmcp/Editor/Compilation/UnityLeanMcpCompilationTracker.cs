@@ -533,22 +533,24 @@ namespace UnityLeanMcp
 
         public static void UpdateCompilationState()
         {
-            RefreshErrorLogCapture.FlushPendingPersistence();
-            s_IsCompiling = EditorApplication.isCompiling;
-            s_IsUpdating = EditorApplication.isUpdating;
-            s_ScriptCompilationFailed = EditorUtility.scriptCompilationFailed;
+            bool isCompiling = EditorApplication.isCompiling;
+            bool isUpdating = EditorApplication.isUpdating;
+            bool scriptCompilationFailed = EditorUtility.scriptCompilationFailed;
+            s_IsCompiling = isCompiling;
+            s_IsUpdating = isUpdating;
+            s_ScriptCompilationFailed = scriptCompilationFailed;
 
-            if (s_IsCompiling || EditorApplication.isCompiling)
+            if (isCompiling)
             {
                 CompilationInProgress = true;
             }
-            else if (CompilationInProgress && !s_IsCompiling && !EditorApplication.isCompiling)
+            else if (CompilationInProgress)
             {
                 CompilationFinished = true;
                 WriteActiveErrorsToFile();
             }
 
-            ObserveOperationUntilSettled();
+            ObserveOperationUntilSettled(isCompiling, isUpdating, scriptCompilationFailed);
         }
 
         /// <summary>
@@ -559,11 +561,22 @@ namespace UnityLeanMcp
         /// </summary>
         internal static void ObserveOperationUntilSettled()
         {
+            ObserveOperationUntilSettled(
+                EditorApplication.isCompiling,
+                EditorApplication.isUpdating,
+                EditorUtility.scriptCompilationFailed);
+        }
+
+        private static void ObserveOperationUntilSettled(
+            bool isCompiling,
+            bool isUpdating,
+            bool scriptCompilationFailed)
+        {
             RefreshErrorLogCapture.FlushPendingPersistence();
             var snap = UnityCommandGate.ReadSnapshot();
             if (snap == null || (snap.Kind != OperationKinds.Refresh && snap.Kind != OperationKinds.Recompile))
             {
-                if (!s_RefreshPending && !s_IsCompiling && !EditorApplication.isCompiling)
+                if (!s_RefreshPending && !isCompiling && !s_IsCompiling && AwaitingCompilationStart)
                 {
                     AwaitingCompilationStart = false;
                 }
@@ -596,10 +609,10 @@ namespace UnityLeanMcp
                 s_SettledUpdateCount = 0;
             }
 
-            if (s_RefreshPending || CompilationInProgress || EditorApplication.isCompiling || EditorApplication.isUpdating)
+            if (s_RefreshPending || CompilationInProgress || isCompiling || isUpdating)
             {
                 s_SettledUpdateCount = 0;
-                if (CompilationInProgress || EditorApplication.isCompiling || EditorApplication.isUpdating)
+                if (CompilationInProgress || isCompiling || isUpdating)
                 {
                     s_ActivityObservedInOperation = true;
                 }
@@ -632,13 +645,13 @@ namespace UnityLeanMcp
                 return;
             }
 
-            if (!EditorUtility.scriptCompilationFailed)
+            if (!scriptCompilationFailed)
             {
                 PruneAssemblyErrorDiagnostics();
             }
 
             var diagnostics = WriteActiveErrorsToFile(persistScopedDiagnostics: false);
-            bool hasErrors = EditorUtility.scriptCompilationFailed || diagnostics.Any(d => s_IsErrorRegex.IsMatch(d));
+            bool hasErrors = scriptCompilationFailed || diagnostics.Any(d => s_IsErrorRegex.IsMatch(d));
 
             var result = new UnityRefreshResult
             {

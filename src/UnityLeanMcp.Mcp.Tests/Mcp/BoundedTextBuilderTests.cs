@@ -188,6 +188,22 @@ public sealed class BoundedTextBuilderTests
         }
     }
 
+    [Fact]
+    public void BoundedTextBuilder_IsTruncated_TransitionsWhenBudgetExceeded()
+    {
+        var builder = new BoundedTextBuilder(
+            maxCharacters: 16,
+            maxBytes: 64,
+            aggregateMarker: "[...]");
+
+        Assert.False(builder.IsTruncated);
+        builder.Append("hello");
+        Assert.False(builder.IsTruncated);
+        builder.Append(" world this exceeds limit");
+        Assert.True(builder.IsTruncated);
+        Assert.Equal("hello world[...]", builder.ToString());
+    }
+
     private static void AssertValidUtf16(string value)
     {
         for (int i = 0; i < value.Length; i++)

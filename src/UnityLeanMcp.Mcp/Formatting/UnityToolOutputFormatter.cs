@@ -204,6 +204,11 @@ public sealed partial class UnityToolOutputFormatter
 
         foreach (var file in visibleFiles)
         {
+            if (output.IsTruncated)
+            {
+                break;
+            }
+
             output.Append("• ");
             output.Append(file.Path);
             output.Append(": ");
@@ -235,6 +240,11 @@ public sealed partial class UnityToolOutputFormatter
                 bool firstSpan = true;
                 foreach (var span in spans)
                 {
+                    if (output.IsTruncated)
+                    {
+                        break;
+                    }
+
                     if (!firstSpan) output.Append(", ");
                     firstSpan = false;
 
@@ -366,6 +376,11 @@ public sealed partial class UnityToolOutputFormatter
 
         foreach (var log in logs)
         {
+            if (output.IsTruncated)
+            {
+                break;
+            }
+
             string? logType = log?.LogType;
             if (logType == "Warning")
             {

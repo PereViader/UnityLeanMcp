@@ -17,6 +17,7 @@ public interface IUnitySocketTransport
 
 public class UnitySocketTransport : IUnitySocketTransport
 {
+    private static readonly UTF8Encoding s_Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly ILogger? _logger;
 
     public UnitySocketTransport(ILogger? logger = null)
@@ -50,7 +51,7 @@ public class UnitySocketTransport : IUnitySocketTransport
 
             using var stream = client.GetStream();
             using var reader = new StreamReader(stream, Encoding.UTF8);
-            using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+            using var writer = new StreamWriter(stream, s_Utf8NoBom) { AutoFlush = true };
 
             await writer.WriteLineAsync(UnityLeanMcp.ProjectCommandEnvelope.Encode(projectRoot, command).AsMemory(), cts.Token);
             string? line = await reader.ReadLineAsync(cts.Token);

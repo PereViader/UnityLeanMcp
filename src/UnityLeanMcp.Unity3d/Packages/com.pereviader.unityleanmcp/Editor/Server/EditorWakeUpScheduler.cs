@@ -118,10 +118,14 @@ namespace UnityLeanMcp
         internal static bool ShouldChainUpdates()
         {
             if (UnityLeanMcpDispatcher.HasPendingWork ||
-                PendingResultPublisher.HasAnyPendingResult ||
                 s_DrainingTestRunnerCleanup)
             {
                 return true;
+            }
+
+            if (PendingResultPublisher.HasAnyPendingResult)
+            {
+                return PendingResultPublisher.IsRetryReady;
             }
 
             ActiveOperationSnapshot snapshot = UnityCommandGate.ReadSnapshot();

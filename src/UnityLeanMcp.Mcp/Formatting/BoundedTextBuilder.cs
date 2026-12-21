@@ -122,6 +122,8 @@ internal sealed class BoundedTextBuilder
 
     public int Length => _builder.Length;
 
+    public bool IsTruncated => _truncated;
+
     internal int Utf8ByteLength => _utf8ByteLength;
 
     private void AppendCore(string value, int startIndex, int count)
