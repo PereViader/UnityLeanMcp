@@ -77,13 +77,10 @@ namespace UnityLeanMcp
             public string runId, inputIdentity, baselineDiskIdentity, phase;
             public bool previousProfilerEnabled;
             public bool baselineCompilationExpected, baselineCompilationStarted, baselineCompilationFinished, baselineRequestIssued;
-            public int baselineIdleUpdates;
             public bool enableCompilationExpected, enableCompilationStarted, enableCompilationFinished, enableSettingApplied, enableRequestIssued;
-            public int enableIdleUpdates;
             public bool restoreCompilationExpected, restoreCompilationStarted, restoreCompilationFinished;
             public bool restoreRefreshRequested, restoreRefreshCompleted, restoreRefreshIssued, restoreSettingApplied, restoreRequestIssued;
             public string restoreFailureMessage;
-            public int restoreIdleUpdates;
             public bool runnerStarted, terminalResultClaimed, testCompleted, captureAttempted;
             public string captureStatus, captureMessage;
         }
@@ -96,14 +93,48 @@ namespace UnityLeanMcp
             catch { return null; }
         }
 
+        // Consecutive idle Editor updates are domain-local settlement state: a domain
+        // reload resets them to 0 so the new domain observes a full settle window, and
+        // keeping them out of SessionState avoids serializing CoverageAttempt on every tick.
+        private static string s_IdleCounterRunId;
+        private static string s_IdleCounterPhase;
+        private static bool s_IdleCounterRestoration;
+        private static int s_IdleUpdates;
+
+        private static void ResetIdleUpdates()
+        {
+            s_IdleCounterRunId = null;
+            s_IdleCounterPhase = null;
+            s_IdleCounterRestoration = false;
+            s_IdleUpdates = 0;
+        }
+
+        private static void SyncIdleCounterScope(CoverageAttempt attempt, bool restoration)
+        {
+            if (!string.Equals(s_IdleCounterRunId, attempt.runId, StringComparison.Ordinal) ||
+                !string.Equals(s_IdleCounterPhase, attempt.phase, StringComparison.Ordinal) ||
+                s_IdleCounterRestoration != restoration)
+            {
+                s_IdleCounterRunId = attempt.runId;
+                s_IdleCounterPhase = attempt.phase;
+                s_IdleCounterRestoration = restoration;
+                s_IdleUpdates = 0;
+            }
+        }
+
         internal static void ClearCapturedCoverage() => SessionState.EraseString(CapturedCoverageKey);
-        internal static void ClearCoverageAttempt() => SessionState.EraseString(CoverageAttemptKey);
+        internal static void ClearCoverageAttempt()
+        {
+            ResetIdleUpdates();
+            SessionState.EraseString(CoverageAttemptKey);
+        }
 
         internal static void BeginCoverageAttempt(string runId)
         {
             // Invalidate the single prior report as soon as a new attempt is
             // admitted. A later setup failure must not expose stale coverage.
             ClearCapturedCoverage();
+            ResetIdleUpdates();
             var attempt = new CoverageAttempt
             {
                 runId = runId,
@@ -144,7 +175,7 @@ namespace UnityLeanMcp
             attempt.enableCompilationFinished = false;
             attempt.enableSettingApplied = attempt.previousProfilerEnabled;
             attempt.enableRequestIssued = false;
-            attempt.enableIdleUpdates = 0;
+            ResetIdleUpdates();
             WriteCoverageAttempt(attempt);
 
             // Persist the expected instrumentation compile before changing the
@@ -165,6 +196,7 @@ namespace UnityLeanMcp
             attempt.enableCompilationExpected = false;
             UnityLeanMcpCompilationTracker.RefreshRequired = false;
             attempt.phase = CoverageAttemptPhase.Preparing;
+            ResetIdleUpdates();
             WriteCoverageAttempt(attempt);
         }
 
@@ -197,20 +229,24 @@ namespace UnityLeanMcp
             bool enablePhase = attempt.phase == CoverageAttemptPhase.Enabling || attempt.phase == CoverageAttemptPhase.Restoring;
             bool updated =
                 UpdateCompilationFlags(finished, baselinePhase, attempt.baselineCompilationExpected, false,
-                    ref attempt.baselineCompilationStarted, ref attempt.baselineCompilationFinished, ref attempt.baselineIdleUpdates) |
+                    ref attempt.baselineCompilationStarted, ref attempt.baselineCompilationFinished) |
                 UpdateCompilationFlags(finished, enablePhase, attempt.enableCompilationExpected, false,
-                    ref attempt.enableCompilationStarted, ref attempt.enableCompilationFinished, ref attempt.enableIdleUpdates) |
+                    ref attempt.enableCompilationStarted, ref attempt.enableCompilationFinished) |
                 UpdateCompilationFlags(finished, attempt.phase == CoverageAttemptPhase.Restoring, attempt.restoreCompilationExpected, true,
-                    ref attempt.restoreCompilationStarted, ref attempt.restoreCompilationFinished, ref attempt.restoreIdleUpdates);
-            if (updated) WriteCoverageAttempt(attempt);
+                    ref attempt.restoreCompilationStarted, ref attempt.restoreCompilationFinished);
+            if (updated)
+            {
+                ResetIdleUpdates();
+                WriteCoverageAttempt(attempt);
+            }
         }
 
         private static bool UpdateCompilationFlags(
             bool finished, bool inPhase, bool expected, bool forceStartOnFinish,
-            ref bool started, ref bool completed, ref int idleUpdates)
+            ref bool started, ref bool completed)
         {
             if (!inPhase || !expected) return false;
-            if (!finished) { started = true; completed = false; idleUpdates = 0; return true; }
+            if (!finished) { started = true; completed = false; return true; }
             if (!started && !forceStartOnFinish) return false;
             if (forceStartOnFinish) started = true;
             completed = true;
@@ -220,25 +256,31 @@ namespace UnityLeanMcp
         internal static bool AdvanceCoverageLifecycle(string runId, bool restoration)
         {
             var attempt = ReadMatchingAttempt(runId);
-            if (attempt == null) return false;
-            if (!IsEditorCompilationActive() && !restoration && TryStartPreparationStep(runId, attempt)) return false;
+            if (attempt == null)
+            {
+                ResetIdleUpdates();
+                return false;
+            }
+            SyncIdleCounterScope(attempt, restoration);
+            if (!IsEditorCompilationActive() && !restoration && TryStartPreparationStep(runId, attempt))
+            {
+                s_IdleUpdates = 0;
+                return false;
+            }
             if (IsEditorCompilationActive())
             {
-                if (restoration) attempt.restoreIdleUpdates = 0;
-                else if (attempt.phase == CoverageAttemptPhase.BaselinePreparing) attempt.baselineIdleUpdates = 0;
-                else if (attempt.phase == CoverageAttemptPhase.Enabling) attempt.enableIdleUpdates = 0;
-                WriteCoverageAttempt(attempt);
+                s_IdleUpdates = 0;
                 return false;
             }
 
             if (restoration) return AdvanceRestorationSettlement(attempt);
             if (attempt.phase == CoverageAttemptPhase.BaselinePreparing)
-                return AdvanceSettledPhase(attempt, ref attempt.baselineIdleUpdates,
+                return AdvanceSettledPhase(attempt,
                     attempt.baselineCompilationExpected && !attempt.baselineCompilationFinished,
                     attempt.baselineRequestIssued && !attempt.baselineCompilationStarted,
                     () => attempt.baselineCompilationFinished = true);
             if (attempt.phase == CoverageAttemptPhase.Enabling)
-                return AdvanceSettledPhase(attempt, ref attempt.enableIdleUpdates,
+                return AdvanceSettledPhase(attempt,
                     attempt.enableCompilationExpected && !attempt.enableCompilationFinished,
                     attempt.enableSettingApplied && attempt.enableRequestIssued && !attempt.enableCompilationStarted,
                     () => attempt.enableCompilationFinished = true);
@@ -284,7 +326,7 @@ namespace UnityLeanMcp
                 (!waitEnable || !attempt.enableCompilationStarted) &&
                 (!waitRestore || !attempt.restoreCompilationStarted);
 
-            return AdvanceSettledPhase(attempt, ref attempt.restoreIdleUpdates,
+            return AdvanceSettledPhase(attempt,
                 waitBaseline || waitEnable || waitRestore, canFallback, () =>
                 {
                     if (waitBaseline) attempt.baselineCompilationFinished = true;
@@ -293,22 +335,22 @@ namespace UnityLeanMcp
                 });
         }
 
-        private const int IdleSettleUpdates = 5;
-        private const int FallbackTriggerUpdates = 20;
+        internal const int IdleSettleUpdates = 5;
+        internal const int FallbackTriggerUpdates = 5;
 
         private static bool AdvanceSettledPhase(
-            CoverageAttempt attempt, ref int idleUpdates, bool waitingForCompilation, bool canFallback, Action onFallback)
+            CoverageAttempt attempt, bool waitingForCompilation, bool canFallback, Action onFallback)
         {
             if (!waitingForCompilation)
             {
-                idleUpdates++;
-                WriteCoverageAttempt(attempt);
-                return idleUpdates >= IdleSettleUpdates;
+                s_IdleUpdates++;
+                return s_IdleUpdates >= IdleSettleUpdates;
             }
-            if (canFallback)
+            if (canFallback && ++s_IdleUpdates >= FallbackTriggerUpdates)
             {
-                if (++idleUpdates >= FallbackTriggerUpdates) { onFallback(); idleUpdates = 0; }
+                onFallback();
                 WriteCoverageAttempt(attempt);
+                return s_IdleUpdates >= IdleSettleUpdates;
             }
             return false;
         }
@@ -406,8 +448,11 @@ namespace UnityLeanMcp
                 if (!AdvanceCoverageLifecycle(runId, restoration: true))
                     return CoverageCompletionOutcome.Pending("Waiting for profiler restoration to settle.");
                 attempt = ReadCoverageAttempt() ?? attempt;
-                attempt.restoreFailureMessage = null;
-                WriteCoverageAttempt(attempt);
+                if (attempt.restoreFailureMessage != null)
+                {
+                    attempt.restoreFailureMessage = null;
+                    WriteCoverageAttempt(attempt);
+                }
             }
             catch (Exception ex)
             {
@@ -489,7 +534,7 @@ namespace UnityLeanMcp
 
         private static void ResetRestorationFlags(CoverageAttempt attempt, bool expected, bool started, bool refreshRequested)
         {
-            attempt.restoreIdleUpdates = 0;
+            ResetIdleUpdates();
             attempt.restoreCompilationExpected = expected;
             attempt.restoreCompilationStarted = started;
             attempt.restoreCompilationFinished = false;
