@@ -101,7 +101,7 @@ On Unity 6000.0.68f1, changing `Coverage.enabled` immediately sets `EditorApplic
 
 A report describes execution by the selected tests; it does not establish coverage by the entire suite or correctness of the code. Freshness checks cover the enumerated compilation inputs, not scenes, prefabs, arbitrary asset contents, runtime state, or undeclared files read by tests or source generators. Rerun the relevant tests after behavior-affecting changes to those inputs even when the compilation fingerprint still matches.
 
-Queries read and hash compilation inputs on the Editor main thread. Large source trees or plugin DLL sets can therefore increase query cost. Batch related paths into one `unity_coverage` request to share a single freshness check.
+Queries collect compilation metadata on the Editor main thread and hash compilation inputs in parallel before returning. Large source trees or plugin DLL sets can therefore increase query cost. Batch related paths into one `unity_coverage` request to share a single freshness check.
 
 ### Test Runner callback ownership
 

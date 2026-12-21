@@ -1,10 +1,13 @@
 #nullable disable
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEngine;
@@ -18,6 +21,9 @@ namespace UnityLeanMcp
     /// </summary>
     internal static class CompilationInputIdentityCalculator
     {
+        private const int ParallelHashThreshold = 4;
+        private const string HexDigits = "0123456789ABCDEF";
+
         private struct CachedFileDigest
         {
             public long Length;
@@ -25,8 +31,60 @@ namespace UnityLeanMcp
             public string Digest;
         }
 
-        private static readonly Dictionary<string, CachedFileDigest> s_ImmutablePackageFileDigestCache =
-            new Dictionary<string, CachedFileDigest>(RealPathResolver.PathComparer);
+        private readonly struct ImmutablePathRoots
+        {
+            private readonly string _packageCacheRoot;
+            private readonly string _packageCachePrefix;
+            private readonly string _editorContentsRoot;
+            private readonly string _editorContentsPrefix;
+
+            public ImmutablePathRoots(string projectRoot)
+            {
+                _packageCacheRoot = NormalizeDirectory(Path.Combine(projectRoot, "Library", "PackageCache"));
+                _packageCachePrefix = _packageCacheRoot != null ? _packageCacheRoot + "/" : null;
+
+                string editorContentsRoot = null;
+                string editorContents = EditorApplication.applicationContentsPath;
+                if (!string.IsNullOrWhiteSpace(editorContents))
+                {
+                    try
+                    {
+                        editorContentsRoot = NormalizeDirectory(Path.GetFullPath(editorContents));
+                    }
+                    catch { }
+                }
+
+                _editorContentsRoot = editorContentsRoot;
+                _editorContentsPrefix = editorContentsRoot != null ? editorContentsRoot + "/" : null;
+            }
+
+            public bool Contains(string fullPath)
+            {
+                if (string.IsNullOrWhiteSpace(fullPath))
+                    return false;
+                string normCandidate = NormalizeDirectory(fullPath);
+                return IsUnderNormalized(normCandidate, _packageCacheRoot, _packageCachePrefix) ||
+                       IsUnderNormalized(normCandidate, _editorContentsRoot, _editorContentsPrefix);
+            }
+
+            private static string NormalizeDirectory(string path)
+            {
+                if (string.IsNullOrWhiteSpace(path))
+                    return null;
+                return path.Replace('\\', '/').TrimEnd('/');
+            }
+
+            private static bool IsUnderNormalized(string normCandidate, string normDir, string normDirPrefix)
+            {
+                if (normDir == null)
+                    return false;
+                return normCandidate.Equals(normDir, RealPathResolver.PathComparison) ||
+                       normCandidate.StartsWith(normDirPrefix, RealPathResolver.PathComparison);
+            }
+        }
+
+        private static readonly ConcurrentDictionary<string, CachedFileDigest> s_ImmutablePackageFileDigestCache =
+            new ConcurrentDictionary<string, CachedFileDigest>(RealPathResolver.PathComparer);
 
         internal static string ComputeCompilationInputIdentity() =>
             ComputeCompilationInputIdentity(out _);
@@ -34,15 +92,18 @@ namespace UnityLeanMcp
         internal static string ComputeCompilationInputIdentity(out string diskFilesIdentity)
         {
             string projectRoot = Path.GetFullPath(UnityLeanMcpPaths.ProjectRoot);
+            var immutableRoots = new ImmutablePathRoots(projectRoot);
+            var assemblies = CompilationPipeline.GetAssemblies() ?? new UnityEditor.Compilation.Assembly[0];
+            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
+
             var manifest = new StringBuilder();
             var diskManifest = new StringBuilder();
-            var diskPaths = CollectCompilationInputFiles(projectRoot);
+            var diskPaths = CollectCompilationInputFiles(projectRoot, immutableRoots, assemblies, userPrecompiled);
             var contentPaths = new SortedSet<string>(diskPaths, RealPathResolver.PathComparer);
 
             AppendIdentity(manifest, "unity", Application.unityVersion);
             AppendIdentity(manifest, "optimization", CompilationPipeline.codeOptimization.ToString());
 
-            var assemblies = CompilationPipeline.GetAssemblies() ?? new UnityEditor.Compilation.Assembly[0];
             foreach (var assembly in assemblies.OrderBy(a => a?.name, StringComparer.Ordinal))
             {
                 if (assembly == null) continue;
@@ -80,27 +141,31 @@ namespace UnityLeanMcp
                 AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-rules", new[] { compilerOptions.RoslynAnalyzerRulesetPath }, projectRoot);
             }
 
-            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
             foreach (string path in userPrecompiled.Select(p => ResolveCompilerPath(p, projectRoot)).OrderBy(p => p, RealPathResolver.PathComparer))
             {
                 AppendIdentity(manifest, "user-binary", path);
                 contentPaths.Add(path);
             }
 
+            string[] orderedPaths = new string[contentPaths.Count];
+            contentPaths.CopyTo(orderedPaths);
+            string[] digests = ComputeFileDigests(orderedPaths, immutableRoots);
+
+            for (int i = 0; i < orderedPaths.Length; i++)
+            {
+                string path = orderedPaths[i];
+                string digest = digests[i];
+                AppendIdentity(manifest, "input-path", path);
+                AppendIdentity(manifest, "input-content", digest);
+                if (diskPaths.Contains(path))
+                {
+                    AppendIdentity(diskManifest, "input-path", path);
+                    AppendIdentity(diskManifest, "input-content", digest);
+                }
+            }
+
             using (var sha = SHA256.Create())
             {
-                foreach (string path in contentPaths)
-                {
-                    string digest = GetFileContentDigest(path, projectRoot, sha);
-                    AppendIdentity(manifest, "input-path", path);
-                    AppendIdentity(manifest, "input-content", digest);
-                    if (diskPaths.Contains(path))
-                    {
-                        AppendIdentity(diskManifest, "input-path", path);
-                        AppendIdentity(diskManifest, "input-content", digest);
-                    }
-                }
-
                 diskFilesIdentity = ComputeHexDigest(sha, diskManifest.ToString());
                 return ComputeHexDigest(sha, manifest.ToString());
             }
@@ -109,86 +174,140 @@ namespace UnityLeanMcp
         internal static string ComputeCompilationInputFilesIdentity()
         {
             string projectRoot = Path.GetFullPath(UnityLeanMcpPaths.ProjectRoot);
+            var immutableRoots = new ImmutablePathRoots(projectRoot);
+            var assemblies = CompilationPipeline.GetAssemblies() ?? new UnityEditor.Compilation.Assembly[0];
+            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
+            var diskPaths = CollectCompilationInputFiles(projectRoot, immutableRoots, assemblies, userPrecompiled);
+
+            string[] orderedPaths = new string[diskPaths.Count];
+            diskPaths.CopyTo(orderedPaths);
+            string[] digests = ComputeFileDigests(orderedPaths, immutableRoots);
+
             var manifest = new StringBuilder();
+            for (int i = 0; i < orderedPaths.Length; i++)
+            {
+                AppendIdentity(manifest, "input-path", orderedPaths[i]);
+                AppendIdentity(manifest, "input-content", digests[i]);
+            }
+
             using (var sha = SHA256.Create())
             {
-                foreach (string path in CollectCompilationInputFiles(projectRoot))
-                {
-                    AppendIdentity(manifest, "input-path", path);
-                    AppendIdentity(manifest, "input-content", GetFileContentDigest(path, projectRoot, sha));
-                }
-
                 return ComputeHexDigest(sha, manifest.ToString());
             }
         }
 
-        private static string GetFileContentDigest(string path, string projectRoot, SHA256 sha)
+        private static string[] ComputeFileDigests(string[] orderedPaths, ImmutablePathRoots immutableRoots)
         {
-            var info = new FileInfo(path);
-            if (!info.Exists)
-                return "missing";
+            int count = orderedPaths.Length;
+            var digests = new string[count];
+            if (count == 0)
+                return digests;
 
-            bool cacheable = IsImmutablePackageOrEnginePath(path, projectRoot);
-            long length = info.Length;
-            long writeTicks = info.LastWriteTimeUtc.Ticks;
-            if (cacheable &&
-                s_ImmutablePackageFileDigestCache.TryGetValue(path, out var cached) &&
-                cached.Length == length &&
-                cached.LastWriteUtcTicks == writeTicks)
+            if (count < ParallelHashThreshold)
             {
-                return cached.Digest;
+                using (var sha = SHA256.Create())
+                {
+                    for (int i = 0; i < count; i++)
+                        digests[i] = GetFileContentDigest(orderedPaths[i], immutableRoots, sha);
+                }
+                return digests;
             }
 
-            using (var stream = info.OpenRead())
+            try
             {
-                string digest = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
-                if (cacheable)
+                Parallel.For(
+                    0,
+                    count,
+                    () => SHA256.Create(),
+                    (i, _, sha) =>
+                    {
+                        digests[i] = GetFileContentDigest(orderedPaths[i], immutableRoots, sha);
+                        return sha;
+                    },
+                    sha => sha.Dispose());
+            }
+            catch (AggregateException ex)
+            {
+                var flattened = ex.Flatten();
+                if (flattened.InnerExceptions.Count == 1)
+                    ExceptionDispatchInfo.Capture(flattened.InnerExceptions[0]).Throw();
+                throw flattened;
+            }
+
+            return digests;
+        }
+
+        private static string GetFileContentDigest(string path, ImmutablePathRoots immutableRoots, SHA256 sha)
+        {
+            if (immutableRoots.Contains(path))
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists)
+                    return "missing";
+
+                long length = info.Length;
+                long writeTicks = info.LastWriteTimeUtc.Ticks;
+                if (s_ImmutablePackageFileDigestCache.TryGetValue(path, out var cached) &&
+                    cached.Length == length &&
+                    cached.LastWriteUtcTicks == writeTicks)
                 {
+                    return cached.Digest;
+                }
+
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 16384, FileOptions.SequentialScan))
+                {
+                    string digest = FormatHexUpper(sha.ComputeHash(stream));
                     s_ImmutablePackageFileDigestCache[path] = new CachedFileDigest
                     {
                         Length = length,
                         LastWriteUtcTicks = writeTicks,
                         Digest = digest
                     };
+                    return digest;
                 }
-                return digest;
+            }
+
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 16384, FileOptions.SequentialScan))
+                {
+                    return FormatHexUpper(sha.ComputeHash(stream));
+                }
+            }
+            catch (FileNotFoundException)
+            {
+                return "missing";
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return "missing";
+            }
+            catch (UnauthorizedAccessException) when (Directory.Exists(path))
+            {
+                return "missing";
             }
         }
 
         private static string ComputeHexDigest(SHA256 sha, string text) =>
-            BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "");
+            FormatHexUpper(sha.ComputeHash(Encoding.UTF8.GetBytes(text)));
 
-        private static bool IsImmutablePackageOrEnginePath(string fullPath, string projectRoot)
+        private static string FormatHexUpper(byte[] hash)
         {
-            string packageCacheRoot = Path.Combine(projectRoot, "Library", "PackageCache");
-            if (IsUnderDirectory(fullPath, packageCacheRoot))
-                return true;
-
-            string editorContents = EditorApplication.applicationContentsPath;
-            if (!string.IsNullOrWhiteSpace(editorContents))
+            var chars = new char[hash.Length * 2];
+            for (int i = 0; i < hash.Length; i++)
             {
-                try
-                {
-                    if (IsUnderDirectory(fullPath, Path.GetFullPath(editorContents)))
-                        return true;
-                }
-                catch { }
+                byte b = hash[i];
+                chars[i * 2] = HexDigits[b >> 4];
+                chars[i * 2 + 1] = HexDigits[b & 0x0F];
             }
-
-            return false;
+            return new string(chars);
         }
 
-        private static bool IsUnderDirectory(string candidatePath, string directoryPath)
-        {
-            if (string.IsNullOrWhiteSpace(candidatePath) || string.IsNullOrWhiteSpace(directoryPath))
-                return false;
-            string normCandidate = candidatePath.Replace('\\', '/').TrimEnd('/');
-            string normDir = directoryPath.Replace('\\', '/').TrimEnd('/');
-            return normCandidate.Equals(normDir, RealPathResolver.PathComparison) ||
-                normCandidate.StartsWith(normDir + "/", RealPathResolver.PathComparison);
-        }
-
-        private static SortedSet<string> CollectCompilationInputFiles(string projectRoot)
+        private static SortedSet<string> CollectCompilationInputFiles(
+            string projectRoot,
+            ImmutablePathRoots immutableRoots,
+            UnityEditor.Compilation.Assembly[] assemblies,
+            string[] userPrecompiled)
         {
             var paths = new SortedSet<string>(RealPathResolver.PathComparer);
             var inputDirectories = new SortedSet<string>(RealPathResolver.PathComparer)
@@ -201,7 +320,7 @@ namespace UnityLeanMcp
             {
                 if (package == null || string.IsNullOrWhiteSpace(package.resolvedPath)) continue;
                 string resolved = Path.GetFullPath(package.resolvedPath);
-                if (IsImmutablePackageOrEnginePath(resolved, projectRoot))
+                if (immutableRoots.Contains(resolved))
                     continue;
                 inputDirectories.Add(resolved);
                 AddExistingInput(paths, Path.Combine(resolved, "package.json"));
@@ -218,7 +337,6 @@ namespace UnityLeanMcp
             AddExistingInput(paths, Path.Combine(projectRoot, "Packages", "manifest.json"));
             AddExistingInput(paths, Path.Combine(projectRoot, "Packages", "packages-lock.json"));
 
-            var assemblies = CompilationPipeline.GetAssemblies() ?? new UnityEditor.Compilation.Assembly[0];
             foreach (var assembly in assemblies)
             {
                 if (assembly == null) continue;
@@ -232,7 +350,6 @@ namespace UnityLeanMcp
                 AddPaths(paths, new[] { options.RoslynAnalyzerRulesetPath }, projectRoot);
             }
 
-            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
             foreach (string path in userPrecompiled)
             {
                 string resolved = ResolveCompilerPath(path, projectRoot);

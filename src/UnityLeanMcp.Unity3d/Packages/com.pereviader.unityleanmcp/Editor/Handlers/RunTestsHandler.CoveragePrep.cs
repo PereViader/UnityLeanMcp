@@ -116,6 +116,7 @@ namespace UnityLeanMcp
                     return;
                 }
 
+                bool inputsVerified = false;
                 if (phase == CoverageAttemptPhase.Enabling)
                 {
                     if (!UnityEngine.TestTools.Coverage.enabled || !CoverageLifecycleManager.CoverageInputsMatchAttempt(runId))
@@ -125,7 +126,7 @@ namespace UnityLeanMcp
                         return;
                     }
                     CoverageLifecycleManager.MarkCoverageInstrumentationSettled(runId);
-                    return;
+                    inputsVerified = true;
                 }
 
                 if (!UnityEngine.TestTools.Coverage.enabled)
@@ -139,7 +140,7 @@ namespace UnityLeanMcp
                 // pre-enable fingerprint identifies the refreshed code; if any
                 // inputs changed while instrumentation settled, do not measure a
                 // different assembly graph under the old identity.
-                if (!CoverageLifecycleManager.CoverageInputsMatchAttempt(runId))
+                if (!inputsVerified && !CoverageLifecycleManager.CoverageInputsMatchAttempt(runId))
                 {
                     StopCoveragePreparation();
                     WriteInterruptedResult("Compilation inputs changed while coverage instrumentation settled. Refresh the project and rerun tests with coverage enabled.", runId);
