@@ -50,11 +50,11 @@ namespace UnityLeanMcp
         {
             matchedAssemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             matchedSourceFiles = new HashSet<string>(RealPathResolver.PathComparer);
-            foreach (var asm in CompilationPipeline.GetAssemblies())
+            foreach (var project in UnityRuntimeCompat.GetCompiledProjects())
             {
-                if (asm.sourceFiles == null || asm.sourceFiles.Length == 0) continue;
+                if (project == null || project.SourceFiles == null || project.SourceFiles.Length == 0) continue;
                 bool allPackageCache = true;
-                foreach (var srcFile in asm.sourceFiles)
+                foreach (var srcFile in project.SourceFiles)
                 {
                     if (string.IsNullOrEmpty(srcFile)) continue;
                     string normSrc = GetOrNormalizePath(srcFile, projectRoot, normalizedPathCache);
@@ -67,13 +67,13 @@ namespace UnityLeanMcp
                 }
                 if (allPackageCache) continue;
 
-                foreach (var srcFile in asm.sourceFiles)
+                foreach (var srcFile in project.SourceFiles)
                 {
                     if (string.IsNullOrEmpty(srcFile)) continue;
                     string normSrc = GetOrNormalizePath(srcFile, projectRoot, normalizedPathCache);
                     if (RealPathResolver.MatchesAnyFilter(normSrc, normalizedFilters))
                     {
-                        matchedAssemblyNames.Add(asm.name);
+                        matchedAssemblyNames.Add(project.Name);
                         matchedSourceFiles.Add(normSrc);
                     }
                 }
@@ -82,7 +82,7 @@ namespace UnityLeanMcp
 
         private static List<System.Reflection.Assembly> FindAssembliesToScan(string projectRoot, HashSet<string> matchedAssemblyNames)
         {
-            var loadedAssemblies = AppDomain.CurrentDomain.GetAssemblies();
+            var loadedAssemblies = UnityRuntimeCompat.GetLoadedAssemblies();
             var assembliesToScan = new List<System.Reflection.Assembly>();
             foreach (var loaded in loadedAssemblies)
             {
@@ -96,9 +96,10 @@ namespace UnityLeanMcp
             {
                 try
                 {
-                    if (!loaded.IsDynamic && !string.IsNullOrEmpty(loaded.Location))
+                    string location = UnityRuntimeCompat.GetLoadedAssemblyPath(loaded);
+                    if (!string.IsNullOrEmpty(location))
                     {
-                        string loc = loaded.Location.Replace('\\', '/');
+                        string loc = location.Replace('\\', '/');
                         if (loc.Contains("/ScriptAssemblies/") || loc.StartsWith(projectRoot, RealPathResolver.PathComparison))
                             assembliesToScan.Add(loaded);
                     }

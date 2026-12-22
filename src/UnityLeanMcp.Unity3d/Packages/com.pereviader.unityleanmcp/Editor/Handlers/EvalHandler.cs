@@ -219,7 +219,7 @@ namespace UnityLeanMcp
                 return false;
             }
 
-            var asm = Assembly.Load(assemblyBytes);
+            var asm = UnityRuntimeCompat.LoadAssemblyFromBytes(assemblyBytes);
             var runnerType = asm.GetType("__UnityLeanMcpEvalRunner");
             if (runnerType == null)
             {

@@ -264,18 +264,132 @@ namespace UnityLeanMcp
                 new object[] { BaseAssemblyName, emptySyntaxTrees, metadataReferenceArray, RoslynReflectionHost.CompilationOptions });
         }
 
+        internal static List<string> NormalizeAndDeduplicateReferencePaths(
+            IEnumerable<string> rawPaths,
+            string runtimeDir,
+            string projectRoot,
+            out HashSet<string> addedPaths)
+        {
+            var result = new List<string>();
+            addedPaths = new HashSet<string>(RealPathResolver.PathComparer);
+            var addedAssemblyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (string path in rawPaths)
+            {
+                if (string.IsNullOrEmpty(path)) continue;
+
+                string fullPath;
+                try
+                {
+                    fullPath = Path.IsPathRooted(path)
+                        ? Path.GetFullPath(path)
+                        : Path.GetFullPath(Path.Combine(projectRoot ?? "", path));
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(runtimeDir))
+                {
+                    string fileName = Path.GetFileName(fullPath);
+                    if (!string.IsNullOrEmpty(fileName))
+                    {
+                        string runtimeCandidate = Path.Combine(runtimeDir, fileName);
+                        if (File.Exists(runtimeCandidate))
+                        {
+                            fullPath = runtimeCandidate;
+                        }
+                    }
+                }
+
+                if (!File.Exists(fullPath)) continue;
+
+                string simpleName = Path.GetFileNameWithoutExtension(fullPath);
+                if (string.IsNullOrEmpty(simpleName) || !addedAssemblyNames.Add(simpleName)) continue;
+                if (!addedPaths.Add(fullPath)) continue;
+
+                result.Add(fullPath);
+            }
+
+            return result;
+        }
+
         private static Array BuildMetadataReferenceArray(out HashSet<string> addedPaths)
         {
-            var refList = new List<object>();
-            addedPaths = new HashSet<string>(RealPathResolver.PathComparer);
-            var localAddedPaths = addedPaths;
+            var candidatePaths = new List<string>();
 
-            void AddPath(string path)
+            foreach (var asm in UnityRuntimeCompat.GetLoadedAssemblies())
             {
-                if (string.IsNullOrEmpty(path)) return;
-                string fullPath = Path.IsPathRooted(path) ? path : Path.GetFullPath(path);
-                if (!localAddedPaths.Add(fullPath) || !File.Exists(fullPath)) return;
+                if (asm == null || asm.IsDynamic) continue;
+                try
+                {
+                    string location = UnityRuntimeCompat.GetLoadedAssemblyPath(asm);
+                    if (!string.IsNullOrEmpty(location))
+                    {
+                        candidatePaths.Add(location);
+                    }
+                }
+                catch { }
+            }
 
+            try
+            {
+                var projects = UnityRuntimeCompat.GetCompiledProjects();
+                if (projects != null)
+                {
+                    foreach (var project in projects)
+                    {
+                        if (project == null) continue;
+                        if (!string.IsNullOrEmpty(project.OutputPath))
+                        {
+                            candidatePaths.Add(project.OutputPath);
+                        }
+                        if (project.ReferencePaths != null)
+                        {
+                            foreach (var r in project.ReferencePaths)
+                            {
+                                if (!string.IsNullOrEmpty(r))
+                                {
+                                    candidatePaths.Add(r);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                var pluginPaths = UnityEditor.Compilation.CompilationPipeline.GetPrecompiledAssemblyPaths(
+                    UnityEditor.Compilation.CompilationPipeline.PrecompiledAssemblySources.UserAssembly);
+                if (pluginPaths != null)
+                {
+                    foreach (var p in pluginPaths)
+                    {
+                        if (!string.IsNullOrEmpty(p))
+                        {
+                            candidatePaths.Add(p);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            string runtimeDir = UnityRuntimeCompat.IsCoreClrRuntime
+                ? System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory()
+                : null;
+
+            List<string> deduplicatedPaths = NormalizeAndDeduplicateReferencePaths(
+                candidatePaths,
+                runtimeDir,
+                UnityLeanMcpPaths.ProjectRoot,
+                out addedPaths);
+
+            var refList = new List<object>(deduplicatedPaths.Count);
+            foreach (string fullPath in deduplicatedPaths)
+            {
                 try
                 {
                     object mref = GetOrCreateMetadataReference(
@@ -292,46 +406,6 @@ namespace UnityLeanMcp
                 }
                 catch { }
             }
-
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (asm.IsDynamic) continue;
-                try { AddPath(asm.Location); } catch { }
-            }
-
-            try
-            {
-                var editorAssemblies = UnityEditor.Compilation.CompilationPipeline.GetAssemblies();
-                if (editorAssemblies != null)
-                {
-                    foreach (var asm in editorAssemblies)
-                    {
-                        AddPath(asm.outputPath);
-                        if (asm.compiledAssemblyReferences != null)
-                        {
-                            foreach (var r in asm.compiledAssemblyReferences)
-                            {
-                                AddPath(r);
-                            }
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            try
-            {
-                var pluginPaths = UnityEditor.Compilation.CompilationPipeline.GetPrecompiledAssemblyPaths(
-                    UnityEditor.Compilation.CompilationPipeline.PrecompiledAssemblySources.UserAssembly);
-                if (pluginPaths != null)
-                {
-                    foreach (var p in pluginPaths)
-                    {
-                        AddPath(p);
-                    }
-                }
-            }
-            catch { }
 
             var refArray = Array.CreateInstance(RoslynReflectionHost.MetadataReferenceType, refList.Count);
             for (int i = 0; i < refList.Count; i++)

@@ -64,11 +64,7 @@ public class UnityIntegrationFixture : IAsyncLifetime
 
     private static async Task PublishMcpServerAsync()
     {
-        string mcpDir = Path.Combine(
-            McpTestClient.GetUnityProjectRoot(),
-            "Packages",
-            "com.pereviader.unityleanmcp",
-            "MCP~");
+        string mcpDir = Path.Combine(McpTestClient.GetPackageRoot(), "MCP~");
         string publishedDll = Path.Combine(mcpDir, "UnityLeanMcp.Mcp.dll");
 
         if (IsServerDllFresh(publishedDll))
@@ -148,7 +144,7 @@ public class UnityIntegrationFixture : IAsyncLifetime
             }
         }
 
-        string envelopePath = Path.Combine(repoRoot, "src", "UnityLeanMcp.Unity3d", "Packages", "com.pereviader.unityleanmcp", "Editor", "Protocol", "ProjectCommandEnvelope.cs");
+        string envelopePath = Path.Combine(McpTestClient.GetPackageRoot(), "Editor", "Protocol", "ProjectCommandEnvelope.cs");
         if (File.Exists(envelopePath) && File.GetLastWriteTimeUtc(envelopePath) > publishedTime)
         {
             return false;

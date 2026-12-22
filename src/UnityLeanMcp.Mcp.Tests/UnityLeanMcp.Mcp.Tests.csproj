@@ -66,6 +66,7 @@
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Compilation\DiagnosticLocationParser.cs" Link="LinkedEditor\Compilation\DiagnosticLocationParser.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Compilation\RefreshErrorLogCapture.cs" Link="LinkedEditor\Compilation\RefreshErrorLogCapture.cs" />
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Compilation\UnityLeanMcpCompilationTracker.cs" Link="LinkedEditor\Compilation\UnityLeanMcpCompilationTracker.cs" />
+    <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Compilation\UnityRuntimeCompat.cs" Link="LinkedEditor\Compilation\UnityRuntimeCompat.cs" />
 
     <!-- Eval -->
     <Compile Include="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Eval\ConsoleLogCapture.cs" Link="LinkedEditor\Eval\ConsoleLogCapture.cs" />

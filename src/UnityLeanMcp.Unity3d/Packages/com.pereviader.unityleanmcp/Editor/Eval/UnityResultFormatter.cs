@@ -169,7 +169,7 @@ namespace UnityLeanMcp
                 {
                     foreach (var field in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                     {
-                        if (field.IsStatic || field.IsNotSerialized ||
+                        if (field.IsStatic || field.IsDefined(typeof(NonSerializedAttribute), inherit: false) ||
                             (!field.IsPublic && !field.IsDefined(typeof(SerializeField), inherit: true)))
                         {
                             continue;

@@ -23,7 +23,7 @@ public class McpTestClient : IAsyncDisposable
     public McpTestClient(string? projectRoot = null, string? serverDllPath = null)
     {
         string root = GetRepoRoot();
-        string unityRoot = projectRoot ?? Path.Combine(root, "src", "UnityLeanMcp.Unity3d");
+        string unityRoot = projectRoot ?? GetUnityProjectRoot();
         string dllPath = serverDllPath ?? GetMcpServerDllPath();
 
         var psi = new ProcessStartInfo
@@ -60,15 +60,37 @@ public class McpTestClient : IAsyncDisposable
         return dir?.FullName ?? throw new DirectoryNotFoundException("Could not find repository root");
     }
 
+    public static string GetPackageRoot()
+    {
+        return Path.Combine(GetRepoRoot(), "src", "UnityLeanMcp.Unity3d", "Packages", "com.pereviader.unityleanmcp");
+    }
+
     public static string GetUnityProjectRoot()
     {
+        string? configured = Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_TEST_UNITY_PROJECT");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            string trimmed = configured.Trim();
+            string resolved = Path.IsPathRooted(trimmed)
+                ? Path.GetFullPath(trimmed)
+                : Path.GetFullPath(Path.Combine(GetRepoRoot(), trimmed));
+
+            if (!Directory.Exists(Path.Combine(resolved, "Assets")) ||
+                !Directory.Exists(Path.Combine(resolved, "ProjectSettings")))
+            {
+                throw new DirectoryNotFoundException(
+                    $"UNITY_LEAN_MCP_TEST_UNITY_PROJECT '{configured}' resolved to '{resolved}', which does not contain both Assets and ProjectSettings directories.");
+            }
+
+            return resolved;
+        }
+
         return Path.Combine(GetRepoRoot(), "src", "UnityLeanMcp.Unity3d");
     }
 
     public static string GetMcpServerDllPath()
     {
-        string unityRoot = GetUnityProjectRoot();
-        string publishedDll = Path.Combine(unityRoot, "Packages", "com.pereviader.unityleanmcp", "MCP~", "UnityLeanMcp.Mcp.dll");
+        string publishedDll = Path.Combine(GetPackageRoot(), "MCP~", "UnityLeanMcp.Mcp.dll");
         if (File.Exists(publishedDll)) return publishedDll;
 
         throw new FileNotFoundException(

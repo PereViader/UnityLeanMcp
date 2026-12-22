@@ -1393,6 +1393,13 @@ namespace UnityEditor
             Release
         }
 
+        [Flags]
+        public enum AssemblyFlags
+        {
+            None = 0,
+            EditorAssembly = 1
+        }
+
         public class Assembly
         {
             public string name { get; set; } = string.Empty;
@@ -1401,7 +1408,7 @@ namespace UnityEditor
             public string[] compiledAssemblyReferences { get; set; } = System.Array.Empty<string>();
             public Assembly[] assemblyReferences { get; set; } = System.Array.Empty<Assembly>();
             public string[] defines { get; set; } = System.Array.Empty<string>();
-            public int flags { get; set; }
+            public AssemblyFlags flags { get; set; }
             public ScriptCompilerOptions compilerOptions { get; set; } = new ScriptCompilerOptions();
             public string[] allReferences { get; set; } = System.Array.Empty<string>();
         }

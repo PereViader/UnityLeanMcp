@@ -237,26 +237,127 @@ namespace UnityLeanMcp
             }
         }
 
-        internal static string[] GetCandidateDirectories(string dataPath)
+        internal static string[] GetCandidateDirectories(string dataPath) =>
+            GetCandidateDirectories(dataPath, UnityRuntimeCompat.IsCoreClrRuntime);
+
+        internal static string[] GetCandidateDirectories(string dataPath, bool preferCoreClr)
         {
             if (string.IsNullOrEmpty(dataPath))
             {
                 return Array.Empty<string>();
             }
 
-            return new[]
+            string scriptingRoot = Path.Combine(dataPath, "Resources", "Scripting");
+            var candidates = new List<string>();
+
+            var dotNetSdkDirs = DiscoverDotNetSdkRoslynDirectories(dataPath);
+            var scriptingDotNetSdkDirs = DiscoverDotNetSdkRoslynDirectories(scriptingRoot);
+
+            if (preferCoreClr)
             {
-                Path.Combine(dataPath, "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"),
-                Path.Combine(dataPath, "DotNetSdkRoslyn"),
-                Path.Combine(dataPath, "Tools", "Roslyn"),
-                Path.Combine(dataPath, "MonoBleedingEdge", "lib", "mono", "4.5"),
-                Path.Combine(dataPath, "Frameworks", "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"),
-                Path.Combine(dataPath, "Resources", "Scripting", "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"),
-                Path.Combine(dataPath, "Resources", "Scripting", "DotNetSdkRoslyn"),
-                Path.Combine(dataPath, "Resources", "Scripting", "Tools", "Roslyn"),
-                Path.Combine(dataPath, "Resources", "Scripting", "MonoBleedingEdge", "lib", "mono", "4.5"),
-                Path.Combine(dataPath, "Resources", "Scripting", "Frameworks", "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn")
-            };
+                candidates.AddRange(dotNetSdkDirs);
+                candidates.AddRange(scriptingDotNetSdkDirs);
+                candidates.Add(Path.Combine(dataPath, "DotNetSdkRoslyn"));
+                candidates.Add(Path.Combine(scriptingRoot, "DotNetSdkRoslyn"));
+                candidates.Add(Path.Combine(dataPath, "Tools", "Roslyn"));
+                candidates.Add(Path.Combine(scriptingRoot, "Tools", "Roslyn"));
+                candidates.Add(Path.Combine(dataPath, "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"));
+                candidates.Add(Path.Combine(dataPath, "MonoBleedingEdge", "lib", "mono", "4.5"));
+                candidates.Add(Path.Combine(dataPath, "Frameworks", "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"));
+                candidates.Add(Path.Combine(scriptingRoot, "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"));
+                candidates.Add(Path.Combine(scriptingRoot, "MonoBleedingEdge", "lib", "mono", "4.5"));
+                candidates.Add(Path.Combine(scriptingRoot, "Frameworks", "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"));
+            }
+            else
+            {
+                candidates.Add(Path.Combine(dataPath, "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"));
+                candidates.Add(Path.Combine(dataPath, "DotNetSdkRoslyn"));
+                candidates.Add(Path.Combine(dataPath, "Tools", "Roslyn"));
+                candidates.Add(Path.Combine(dataPath, "MonoBleedingEdge", "lib", "mono", "4.5"));
+                candidates.Add(Path.Combine(dataPath, "Frameworks", "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"));
+                candidates.Add(Path.Combine(scriptingRoot, "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"));
+                candidates.Add(Path.Combine(scriptingRoot, "DotNetSdkRoslyn"));
+                candidates.Add(Path.Combine(scriptingRoot, "Tools", "Roslyn"));
+                candidates.Add(Path.Combine(scriptingRoot, "MonoBleedingEdge", "lib", "mono", "4.5"));
+                candidates.Add(Path.Combine(scriptingRoot, "Frameworks", "MonoBleedingEdge", "lib", "mono", "msbuild", "Current", "bin", "Roslyn"));
+                candidates.AddRange(dotNetSdkDirs);
+                candidates.AddRange(scriptingDotNetSdkDirs);
+            }
+
+            return candidates.ToArray();
+        }
+
+        private static List<string> DiscoverDotNetSdkRoslynDirectories(string baseDir)
+        {
+            var results = new List<string>();
+            if (string.IsNullOrEmpty(baseDir))
+            {
+                return results;
+            }
+
+            string sdkRoot = Path.Combine(baseDir, "DotNetSdk", "sdk");
+            if (!Directory.Exists(sdkRoot))
+            {
+                return results;
+            }
+
+            try
+            {
+                string[] versionDirs = Directory.GetDirectories(sdkRoot);
+                var parsed = new List<(Version ParsedVersion, string DirName, string RoslynDir)>(versionDirs.Length);
+                foreach (string versionDir in versionDirs)
+                {
+                    string dirName = Path.GetFileName(versionDir);
+                    if (string.IsNullOrEmpty(dirName))
+                    {
+                        continue;
+                    }
+
+                    int dashIndex = dirName.IndexOf('-');
+                    string versionPrefix = dashIndex >= 0 ? dirName.Substring(0, dashIndex) : dirName;
+                    Version.TryParse(versionPrefix, out Version version);
+#pragma warning disable CS8620
+                    parsed.Add((version, dirName, Path.Combine(versionDir, "Roslyn", "bincore")));
+#pragma warning restore CS8620
+                }
+
+                parsed.Sort((a, b) =>
+                {
+                    if (a.ParsedVersion != null && b.ParsedVersion != null)
+                    {
+                        int cmp = b.ParsedVersion.CompareTo(a.ParsedVersion);
+                        if (cmp != 0)
+                        {
+                            return cmp;
+                        }
+
+                        bool aIsPrerelease = a.DirName.IndexOf('-') >= 0;
+                        bool bIsPrerelease = b.DirName.IndexOf('-') >= 0;
+                        if (aIsPrerelease != bIsPrerelease)
+                        {
+                            return aIsPrerelease ? 1 : -1;
+                        }
+                    }
+                    else if (a.ParsedVersion != null)
+                    {
+                        return -1;
+                    }
+                    else if (b.ParsedVersion != null)
+                    {
+                        return 1;
+                    }
+
+                    return StringComparer.Ordinal.Compare(b.DirName, a.DirName);
+                });
+
+                for (int i = 0; i < parsed.Count; i++)
+                {
+                    results.Add(parsed[i].RoslynDir);
+                }
+            }
+            catch { }
+
+            return results;
         }
 
         internal static object[] BuildDefaultArgumentTemplate(MethodInfo method)
@@ -354,16 +455,25 @@ namespace UnityLeanMcp
                 }
 
                 string roslynDir = null;
+                Assembly loadedCodeAnalysis = null;
+                Assembly loadedCSharp = null;
                 foreach (var dir in GetCandidateDirectories(dataPath))
                 {
-                    if (Directory.Exists(dir) && File.Exists(Path.Combine(dir, "Microsoft.CodeAnalysis.CSharp.dll")))
+                    string codeAnalysisPath = Path.Combine(dir, "Microsoft.CodeAnalysis.dll");
+                    string csharpPath = Path.Combine(dir, "Microsoft.CodeAnalysis.CSharp.dll");
+                    if (Directory.Exists(dir) && File.Exists(codeAnalysisPath) && File.Exists(csharpPath))
                     {
                         try
                         {
-                            var testAsm = Assembly.LoadFrom(Path.Combine(dir, "Microsoft.CodeAnalysis.CSharp.dll"));
-                            if (testAsm != null)
+                            LoadOptionalDependency(dir, "System.Collections.Immutable.dll");
+                            LoadOptionalDependency(dir, "System.Reflection.Metadata.dll");
+                            var caAsm = UnityRuntimeCompat.LoadAssemblyFromPath(codeAnalysisPath);
+                            var csAsm = UnityRuntimeCompat.LoadAssemblyFromPath(csharpPath);
+                            if (caAsm != null && csAsm != null)
                             {
                                 roslynDir = dir;
+                                loadedCodeAnalysis = caAsm;
+                                loadedCSharp = csAsm;
                                 break;
                             }
                         }
@@ -378,12 +488,8 @@ namespace UnityLeanMcp
                 }
 
                 state.RoslynDirectory = NormalizeDirectoryPrefix(roslynDir);
-
-                LoadOptionalDependency(roslynDir, "System.Collections.Immutable.dll");
-                LoadOptionalDependency(roslynDir, "System.Reflection.Metadata.dll");
-
-                state.CodeAnalysisAssembly = Assembly.LoadFrom(Path.Combine(roslynDir, "Microsoft.CodeAnalysis.dll"));
-                state.CSharpAssembly = Assembly.LoadFrom(Path.Combine(roslynDir, "Microsoft.CodeAnalysis.CSharp.dll"));
+                state.CodeAnalysisAssembly = loadedCodeAnalysis;
+                state.CSharpAssembly = loadedCSharp;
 
                 if (state.CodeAnalysisAssembly == null || state.CSharpAssembly == null)
                 {
@@ -466,7 +572,15 @@ namespace UnityLeanMcp
 
                 try
                 {
-                    string testPath = typeof(object).Assembly.Location;
+                    string testPath = UnityRuntimeCompat.GetLoadedAssemblyPath(typeof(object).Assembly);
+                    if (string.IsNullOrEmpty(testPath) && UnityRuntimeCompat.IsCoreClrRuntime)
+                    {
+                        string runtimeDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+                        if (!string.IsNullOrEmpty(runtimeDir))
+                        {
+                            testPath = Path.Combine(runtimeDir, "System.Private.CoreLib.dll");
+                        }
+                    }
                     if (!string.IsNullOrEmpty(testPath) && File.Exists(testPath))
                     {
                         var testRef = InvokeCreateFromFile(state.CreateFromFileMethod, state.CreateFromFileDefaultArgsTemplate, testPath);
@@ -498,7 +612,7 @@ namespace UnityLeanMcp
             string path = Path.Combine(dir, fileName);
             if (File.Exists(path))
             {
-                try { Assembly.LoadFrom(path); } catch { }
+                try { UnityRuntimeCompat.LoadAssemblyFromPath(path); } catch { }
             }
         }
 
@@ -654,7 +768,7 @@ namespace UnityLeanMcp
 
             try
             {
-                string location = loadedAssembly.Location;
+                string location = UnityRuntimeCompat.GetLoadedAssemblyPath(loadedAssembly);
                 if (string.IsNullOrEmpty(location))
                 {
                     return false;
@@ -697,16 +811,26 @@ namespace UnityLeanMcp
                 string simpleName = new AssemblyName(args.Name).Name;
                 if (string.IsNullOrEmpty(simpleName)) return null;
 
+                string roslynDir = RoslynDirectory;
+                if (!string.IsNullOrEmpty(roslynDir))
+                {
+                    string roslynPath = Path.Combine(roslynDir, simpleName + ".dll");
+                    if (File.Exists(roslynPath))
+                    {
+                        return UnityRuntimeCompat.LoadAssemblyFromPath(roslynPath);
+                    }
+                }
+
                 string scriptPath = Path.GetFullPath(Path.Combine(UnityLeanMcpPaths.ProjectRoot, "Library", "ScriptAssemblies", simpleName + ".dll"));
                 if (File.Exists(scriptPath))
                 {
-                    return Assembly.LoadFrom(scriptPath);
+                    return UnityRuntimeCompat.LoadAssemblyFromPath(scriptPath);
                 }
 
                 string pluginPath = UnityEditor.Compilation.CompilationPipeline.GetPrecompiledAssemblyPathFromAssemblyName(simpleName);
                 if (!string.IsNullOrEmpty(pluginPath) && File.Exists(pluginPath))
                 {
-                    return Assembly.LoadFrom(pluginPath);
+                    return UnityRuntimeCompat.LoadAssemblyFromPath(pluginPath);
                 }
             }
             catch { }

@@ -12,6 +12,159 @@ namespace UnityLeanMcp.Mcp;
 
 public partial class UnityProcessManager
 {
+    private const int MaxStartupOutputTailCharacters = 4 * 1024;
+    private ActiveStartupOutput? _activeStartupOutput;
+
+    private sealed class ActiveStartupOutput
+    {
+        public StartupOutputCapture Stdout { get; } = new(MaxStartupOutputTailCharacters);
+        public StartupOutputCapture Stderr { get; } = new(MaxStartupOutputTailCharacters);
+        public Task DrainTask { get; set; } = Task.CompletedTask;
+
+        public void Detach()
+        {
+            Stdout.Detach();
+            Stderr.Detach();
+        }
+
+        public string FormatDiagnosticTail()
+        {
+            string stdout = Stdout.GetText();
+            string stderr = Stderr.GetText();
+            if (string.IsNullOrWhiteSpace(stdout) && string.IsNullOrWhiteSpace(stderr))
+            {
+                return string.Empty;
+            }
+
+            var sb = new StringBuilder();
+            if (!string.IsNullOrWhiteSpace(stdout))
+            {
+                sb.AppendLine("Standard output tail:");
+                sb.AppendLine(stdout.TrimEnd());
+            }
+
+            if (!string.IsNullOrWhiteSpace(stderr))
+            {
+                sb.AppendLine("Standard error tail:");
+                sb.AppendLine(stderr.TrimEnd());
+            }
+
+            return sb.ToString().TrimEnd();
+        }
+    }
+
+    internal sealed class StartupOutputCapture
+    {
+        private const string TruncationMarker = "... (output truncated; showing the most recent output)\n";
+        private readonly object _gate = new();
+        private readonly int _maxCharacters;
+        private readonly StringBuilder _buffer;
+        private bool _truncated;
+        private bool _detached;
+
+        public StartupOutputCapture(int maxCharacters)
+        {
+            if (maxCharacters <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(maxCharacters));
+            }
+
+            _maxCharacters = maxCharacters;
+            _buffer = new StringBuilder(Math.Min(maxCharacters, 1024));
+        }
+
+        public void Append(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_detached)
+                {
+                    return;
+                }
+
+                _buffer.Append(value);
+                if (_buffer.Length > _maxCharacters)
+                {
+                    _buffer.Remove(0, _buffer.Length - _maxCharacters);
+                    _truncated = true;
+                }
+            }
+        }
+
+        public string GetText()
+        {
+            lock (_gate)
+            {
+                if (_detached)
+                {
+                    return string.Empty;
+                }
+
+                string text = _buffer.ToString();
+                return _truncated ? TruncationMarker + text : text;
+            }
+        }
+
+        public void Detach()
+        {
+            lock (_gate)
+            {
+                _detached = true;
+                _buffer.Clear();
+                _truncated = false;
+            }
+        }
+    }
+
+    private static StreamReader? TryGetRedirectedStream(Process proc, Func<Process, StreamReader> accessor)
+    {
+        try
+        {
+            return accessor(proc);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task DrainStartupStreamAsync(StreamReader reader, StartupOutputCapture capture)
+    {
+        char[] buffer = new char[1024];
+        try
+        {
+            int read;
+            while ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+            {
+                capture.Append(new string(buffer, 0, read));
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Process disposal can close redirected streams once startup completes.
+        }
+        catch (IOException)
+        {
+            // Broken pipe during child exit or teardown.
+        }
+        finally
+        {
+            try
+            {
+                reader.Dispose();
+            }
+            catch
+            {
+                // Ignore disposal errors on already-closed process streams.
+            }
+        }
+    }
+
     internal string DetermineLaunchMode()
     {
         if (!string.IsNullOrWhiteSpace(LaunchMode))
@@ -114,7 +267,12 @@ public partial class UnityProcessManager
             FileName = unityExe,
             WorkingDirectory = projectRootArg,
             UseShellExecute = false,
-            CreateNoWindow = isBatchmode
+            CreateNoWindow = isBatchmode,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
         };
 
         if (isBatchmode)
@@ -142,11 +300,41 @@ public partial class UnityProcessManager
         {
             try
             {
+                proc.StandardInput.Close();
+            }
+            catch (InvalidOperationException)
+            {
+                // Injected test processes may not redirect stdin.
+            }
+
+            StreamReader? stdout = TryGetRedirectedStream(proc, p => p.StandardOutput);
+            StreamReader? stderr = TryGetRedirectedStream(proc, p => p.StandardError);
+            ActiveStartupOutput? startupOutput = null;
+            if (stdout != null || stderr != null)
+            {
+                startupOutput = new ActiveStartupOutput();
+                var drainTasks = new List<Task>(2);
+                if (stdout != null)
+                {
+                    drainTasks.Add(DrainStartupStreamAsync(stdout, startupOutput.Stdout));
+                }
+
+                if (stderr != null)
+                {
+                    drainTasks.Add(DrainStartupStreamAsync(stderr, startupOutput.Stderr));
+                }
+
+                startupOutput.DrainTask = Task.WhenAll(drainTasks);
+            }
+
+            try
+            {
                 _processIdentityStore.Write(proc, unityExe, _pathResolver.ProjectRoot, isBatchmode ? "Batchmode" : "GUI");
                 FileIoRetryHelper.WriteTextAtomically(_pathResolver.PidFile, proc.Id.ToString());
             }
             catch (Exception ex)
             {
+                startupOutput?.Detach();
                 DeleteFileSilently(_pathResolver.PidFile);
                 DeleteFileSilently(GetPidIdentityFilePath());
                 try
@@ -174,7 +362,20 @@ public partial class UnityProcessManager
                 Total = 100,
                 Message = $"Starting Unity Editor ({modeLabel}, PID {proc.Id})..."
             });
-            await WaitForSocketReadinessAsync(proc, cancellationToken, initialLogOffset, progress);
+
+            _activeStartupOutput = startupOutput;
+            try
+            {
+                await WaitForSocketReadinessAsync(proc, cancellationToken, initialLogOffset, progress);
+            }
+            finally
+            {
+                startupOutput?.Detach();
+                if (ReferenceEquals(_activeStartupOutput, startupOutput))
+                {
+                    _activeStartupOutput = null;
+                }
+            }
         }
     }
 
@@ -204,8 +405,18 @@ public partial class UnityProcessManager
                 await ThrowIfNewStartupCompilationErrorsAsync(initialLogOffset, cancellationToken);
 
                 string logSnippet = GetLogSnippet(initialLogOffset);
-                throw new InvalidOperationException(
-                    $"Unity background process exited unexpectedly with exit code {startedProcess.ExitCode}.\n{logSnippet}");
+                string message = $"Unity background process exited unexpectedly with exit code {startedProcess.ExitCode}.\n{logSnippet}";
+                if (string.IsNullOrWhiteSpace(logSnippet) && _activeStartupOutput != null)
+                {
+                    await Task.WhenAny(_activeStartupOutput.DrainTask, Task.Delay(100, cancellationToken));
+                    string outputTail = _activeStartupOutput.FormatDiagnosticTail();
+                    if (!string.IsNullOrWhiteSpace(outputTail))
+                    {
+                        message += $"{outputTail}\n";
+                    }
+                }
+
+                throw new InvalidOperationException(message);
             }
 
             string? startupScanText = null;

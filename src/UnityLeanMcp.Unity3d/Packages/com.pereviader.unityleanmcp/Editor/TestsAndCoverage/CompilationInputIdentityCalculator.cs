@@ -91,54 +91,84 @@ namespace UnityLeanMcp
 
         internal static string ComputeCompilationInputIdentity(out string diskFilesIdentity)
         {
+            var projects = UnityRuntimeCompat.GetCompiledProjects() ?? Array.Empty<CompiledProjectSnapshot>();
+            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
+            return ComputeCompilationInputIdentity(projects, userPrecompiled, out diskFilesIdentity);
+        }
+
+        internal static string ComputeCompilationInputIdentity(
+            CompiledProjectSnapshot[] projects,
+            string[] userPrecompiled,
+            out string diskFilesIdentity)
+        {
             string projectRoot = Path.GetFullPath(UnityLeanMcpPaths.ProjectRoot);
             var immutableRoots = new ImmutablePathRoots(projectRoot);
-            var assemblies = CompilationPipeline.GetAssemblies() ?? new UnityEditor.Compilation.Assembly[0];
-            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
+            projects = projects ?? Array.Empty<CompiledProjectSnapshot>();
+            userPrecompiled = userPrecompiled ?? new string[0];
 
             var manifest = new StringBuilder();
             var diskManifest = new StringBuilder();
-            var diskPaths = CollectCompilationInputFiles(projectRoot, immutableRoots, assemblies, userPrecompiled);
+            var diskPaths = CollectCompilationInputFiles(projectRoot, immutableRoots, projects, userPrecompiled);
             var contentPaths = new SortedSet<string>(diskPaths, RealPathResolver.PathComparer);
 
             AppendIdentity(manifest, "unity", Application.unityVersion);
             AppendIdentity(manifest, "optimization", CompilationPipeline.codeOptimization.ToString());
 
-            foreach (var assembly in assemblies.OrderBy(a => a?.name, StringComparer.Ordinal))
+            foreach (var project in projects.OrderBy(p => p?.Name, StringComparer.Ordinal))
             {
-                if (assembly == null) continue;
-                AppendIdentity(manifest, "assembly", assembly.name);
-                AppendIdentity(manifest, "flags", assembly.flags);
-                AppendIdentity(manifest, "defines", string.Join("\u001f", assembly.defines.OrderBy(d => d, StringComparer.Ordinal)));
+                if (project == null) continue;
+                AppendIdentity(manifest, "assembly", project.Name);
+                if (project.CompilerOptions != null)
+                {
+                    AppendIdentity(manifest, "flags", project.FlagsString);
+                }
+                else
+                {
+                    AppendIdentity(manifest, "is-editor-only", project.IsEditorOnly);
+                    if (!string.IsNullOrWhiteSpace(project.ProjectFilePath))
+                    {
+                        string projectFile = ResolveCompilerPath(project.ProjectFilePath, projectRoot);
+                        AppendIdentity(manifest, "project-file", projectFile);
+                        if (File.Exists(projectFile))
+                        {
+                            contentPaths.Add(projectFile);
+                        }
+                    }
+                }
 
-                foreach (string source in assembly.sourceFiles.OrderBy(p => p, RealPathResolver.PathComparer))
+                AppendIdentity(manifest, "defines", string.Join("\u001f", (project.Defines ?? Array.Empty<string>()).OrderBy(d => d, StringComparer.Ordinal)));
+
+                foreach (string source in (project.SourceFiles ?? Array.Empty<string>()).OrderBy(p => p, RealPathResolver.PathComparer))
                 {
                     string path = ResolveCompilerPath(source, projectRoot);
                     AppendIdentity(manifest, "source", path);
                     contentPaths.Add(path);
                 }
 
-                foreach (var reference in assembly.assemblyReferences.OrderBy(r => r.name, StringComparer.Ordinal))
+                foreach (string reference in (project.ReferencedProjectNames ?? Array.Empty<string>()).OrderBy(r => r, StringComparer.Ordinal))
                 {
-                    AppendIdentity(manifest, "assembly-reference", reference.name);
+                    AppendIdentity(manifest, "assembly-reference", reference);
                 }
 
-                foreach (string reference in assembly.compiledAssemblyReferences.OrderBy(p => p, RealPathResolver.PathComparer))
+                foreach (string reference in (project.ReferencePaths ?? Array.Empty<string>()).OrderBy(p => p, RealPathResolver.PathComparer))
                 {
                     AppendIdentity(manifest, "compiled-reference", NormalizeCompilerPath(reference));
                 }
 
-                var compilerOptions = assembly.compilerOptions;
-                AppendIdentity(manifest, "compiler-allow-unsafe", compilerOptions.AllowUnsafeCode);
-                AppendIdentity(manifest, "compiler-api-compatibility", compilerOptions.ApiCompatibilityLevel);
-                AppendIdentity(manifest, "compiler-optimization", compilerOptions.CodeOptimization);
-                AppendIdentity(manifest, "compiler-language-version", compilerOptions.LanguageVersion);
-                AppendIdentity(manifest, "compiler-arguments", string.Join("\u001f", compilerOptions.AdditionalCompilerArguments ?? new string[0]));
-                AddCompilerOptionFiles(manifest, contentPaths, "compiler-response", compilerOptions.ResponseFiles, projectRoot);
-                AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-config", new[] { compilerOptions.AnalyzerConfigPath }, projectRoot);
-                AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-additional", compilerOptions.RoslynAdditionalFilePaths, projectRoot);
-                AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-dll", compilerOptions.RoslynAnalyzerDllPaths, projectRoot);
-                AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-rules", new[] { compilerOptions.RoslynAnalyzerRulesetPath }, projectRoot);
+                if (project.CompilerOptions != null)
+                {
+                    var compilerOptions = project.CompilerOptions;
+                    AppendIdentity(manifest, "compiler-allow-unsafe", compilerOptions.AllowUnsafeCode);
+                    AppendIdentity(manifest, "compiler-api-compatibility", compilerOptions.ApiCompatibilityLevel);
+                    AppendIdentity(manifest, "compiler-optimization", compilerOptions.CodeOptimization);
+                    AppendIdentity(manifest, "compiler-language-version", compilerOptions.LanguageVersion);
+                    AppendIdentity(manifest, "compiler-arguments", string.Join("\u001f", compilerOptions.AdditionalCompilerArguments ?? new string[0]));
+                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-response", compilerOptions.ResponseFiles, projectRoot);
+                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-config", new[] { compilerOptions.AnalyzerConfigPath }, projectRoot);
+                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-additional", compilerOptions.RoslynAdditionalFilePaths, projectRoot);
+                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-dll", compilerOptions.RoslynAnalyzerDllPaths, projectRoot);
+                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-rules", new[] { compilerOptions.RoslynAnalyzerRulesetPath }, projectRoot);
+                }
             }
 
             foreach (string path in userPrecompiled.Select(p => ResolveCompilerPath(p, projectRoot)).OrderBy(p => p, RealPathResolver.PathComparer))
@@ -173,11 +203,20 @@ namespace UnityLeanMcp
 
         internal static string ComputeCompilationInputFilesIdentity()
         {
+            var projects = UnityRuntimeCompat.GetCompiledProjects() ?? Array.Empty<CompiledProjectSnapshot>();
+            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
+            return ComputeCompilationInputFilesIdentity(projects, userPrecompiled);
+        }
+
+        internal static string ComputeCompilationInputFilesIdentity(
+            CompiledProjectSnapshot[] projects,
+            string[] userPrecompiled)
+        {
             string projectRoot = Path.GetFullPath(UnityLeanMcpPaths.ProjectRoot);
             var immutableRoots = new ImmutablePathRoots(projectRoot);
-            var assemblies = CompilationPipeline.GetAssemblies() ?? new UnityEditor.Compilation.Assembly[0];
-            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
-            var diskPaths = CollectCompilationInputFiles(projectRoot, immutableRoots, assemblies, userPrecompiled);
+            projects = projects ?? Array.Empty<CompiledProjectSnapshot>();
+            userPrecompiled = userPrecompiled ?? new string[0];
+            var diskPaths = CollectCompilationInputFiles(projectRoot, immutableRoots, projects, userPrecompiled);
 
             string[] orderedPaths = new string[diskPaths.Count];
             diskPaths.CopyTo(orderedPaths);
@@ -306,7 +345,7 @@ namespace UnityLeanMcp
         private static SortedSet<string> CollectCompilationInputFiles(
             string projectRoot,
             ImmutablePathRoots immutableRoots,
-            UnityEditor.Compilation.Assembly[] assemblies,
+            CompiledProjectSnapshot[] projects,
             string[] userPrecompiled)
         {
             var paths = new SortedSet<string>(RealPathResolver.PathComparer);
@@ -337,17 +376,20 @@ namespace UnityLeanMcp
             AddExistingInput(paths, Path.Combine(projectRoot, "Packages", "manifest.json"));
             AddExistingInput(paths, Path.Combine(projectRoot, "Packages", "packages-lock.json"));
 
-            foreach (var assembly in assemblies)
+            foreach (var project in projects)
             {
-                if (assembly == null) continue;
-                foreach (string source in assembly.sourceFiles ?? new string[0])
+                if (project == null) continue;
+                foreach (string source in project.SourceFiles ?? Array.Empty<string>())
                     paths.Add(ResolveCompilerPath(source, projectRoot));
-                var options = assembly.compilerOptions;
-                AddPaths(paths, options.ResponseFiles, projectRoot);
-                AddPaths(paths, new[] { options.AnalyzerConfigPath }, projectRoot);
-                AddPaths(paths, options.RoslynAdditionalFilePaths, projectRoot);
-                AddPaths(paths, options.RoslynAnalyzerDllPaths, projectRoot);
-                AddPaths(paths, new[] { options.RoslynAnalyzerRulesetPath }, projectRoot);
+                if (project.CompilerOptions != null)
+                {
+                    var options = project.CompilerOptions;
+                    AddPaths(paths, options.ResponseFiles, projectRoot);
+                    AddPaths(paths, new[] { options.AnalyzerConfigPath }, projectRoot);
+                    AddPaths(paths, options.RoslynAdditionalFilePaths, projectRoot);
+                    AddPaths(paths, options.RoslynAnalyzerDllPaths, projectRoot);
+                    AddPaths(paths, new[] { options.RoslynAnalyzerRulesetPath }, projectRoot);
+                }
             }
 
             foreach (string path in userPrecompiled)

@@ -3499,6 +3499,77 @@ public class UnityProcessManagerTests
         }
     }
 
+    [Fact]
+    public void StartupOutputCapture_TruncatesAndDetachesCleanly()
+    {
+        var capture = new UnityProcessManager.StartupOutputCapture(8);
+        capture.Append("12345");
+        Assert.Equal("12345", capture.GetText());
+
+        capture.Append("67890");
+        string truncated = capture.GetText();
+        Assert.Contains("truncated", truncated);
+        Assert.EndsWith("34567890", truncated);
+
+        capture.Detach();
+        Assert.Equal(string.Empty, capture.GetText());
+
+        capture.Append("after");
+        Assert.Equal(string.Empty, capture.GetText());
+    }
+
+    [Fact]
+    public async Task EnsureUnityRunningAsync_RedirectsStandardStreamsWithUtf8AndCapturesEarlyExitOutput()
+    {
+        string projectRoot = Path.Combine(Path.GetTempPath(), "UnityLeanMcp_ProcRedirect_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(projectRoot, "Assets"));
+        Directory.CreateDirectory(Path.Combine(projectRoot, "ProjectSettings"));
+        Directory.CreateDirectory(Path.Combine(projectRoot, "Temp"));
+        try
+        {
+            var resolver = new UnityPathResolver(projectRoot);
+            ProcessStartInfo? capturedPsi = null;
+            var pm = new UnityProcessManager(
+                resolver,
+                NullLogger<UnityProcessManager>.Instance,
+                executableLocator: new FixedExecutableLocator(),
+                socketTransport: new ConfigurableSocketTransport(() => false))
+            {
+                ProcessStarter = psi =>
+                {
+                    capturedPsi = psi;
+                    string exe = GetDummyExecutablePath();
+                    var childPsi = new ProcessStartInfo(exe)
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardInput = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        StandardOutputEncoding = Encoding.UTF8,
+                        StandardErrorEncoding = Encoding.UTF8
+                    };
+                    childPsi.ArgumentList.Add("--unity-lean-mcp-nonexistent-flag-for-exit");
+                    return Process.Start(childPsi);
+                }
+            };
+
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => pm.EnsureUnityRunningAsync());
+
+            Assert.NotNull(capturedPsi);
+            Assert.True(capturedPsi!.RedirectStandardInput);
+            Assert.True(capturedPsi.RedirectStandardOutput);
+            Assert.True(capturedPsi.RedirectStandardError);
+            Assert.Equal(Encoding.UTF8, capturedPsi.StandardOutputEncoding);
+            Assert.Equal(Encoding.UTF8, capturedPsi.StandardErrorEncoding);
+            Assert.Contains("exited unexpectedly", ex.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(projectRoot, recursive: true); } catch { }
+        }
+    }
+
     private sealed class ConfigurableSocketTransport : IUnitySocketTransport
     {
         private readonly Func<bool> _isReady;

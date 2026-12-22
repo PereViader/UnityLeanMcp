@@ -258,6 +258,49 @@ public sealed class CompilationInputIdentityCalculatorTests : IDisposable
         Assert.Equal(CoverageAttemptPhase.Starting, CoverageLifecycleManager.GetCoverageAttemptPhase(runId));
     }
 
+    [Fact]
+    public void ComputeCompilationInputIdentity_Unity7SnapshotWithoutCompilerOptions_HashesProjectFileOutsideDiskIdentity()
+    {
+        string sourceFile = Path.Combine(_root, "Assets", "Sample.cs");
+        File.WriteAllText(sourceFile, "public class Sample {}");
+
+        string csprojPath = Path.Combine(_root, "Assembly-CSharp.csproj");
+        File.WriteAllText(csprojPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><LangVersion>9.0</LangVersion></PropertyGroup></Project>");
+
+        var snapshot = new CompiledProjectSnapshot
+        {
+            Name = "Assembly-CSharp",
+            OutputPath = Path.Combine(_root, "Library", "ScriptAssemblies", "Assembly-CSharp.dll"),
+            ProjectFilePath = csprojPath,
+            IsEditorOnly = false,
+            Defines = new[] { "UNITY_7000_0_OR_NEWER" },
+            SourceFiles = new[] { sourceFile },
+            ReferencePaths = Array.Empty<string>(),
+            ReferencedProjectNames = Array.Empty<string>(),
+            CompilerOptions = null
+        };
+
+        string fullBefore = CompilationInputIdentityCalculator.ComputeCompilationInputIdentity(
+            new[] { snapshot }, Array.Empty<string>(), out string diskBefore);
+
+        File.WriteAllText(csprojPath, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><LangVersion>12.0</LangVersion></PropertyGroup></Project>");
+
+        string fullAfter = CompilationInputIdentityCalculator.ComputeCompilationInputIdentity(
+            new[] { snapshot }, Array.Empty<string>(), out string diskAfter);
+
+        Assert.NotEqual(fullBefore, fullAfter);
+        Assert.Equal(diskBefore, diskAfter);
+
+        string filesOnly = CompilationInputIdentityCalculator.ComputeCompilationInputFilesIdentity(
+            new[] { snapshot }, Array.Empty<string>());
+        Assert.Equal(diskBefore, filesOnly);
+
+        snapshot.IsEditorOnly = true;
+        string fullEditorOnly = CompilationInputIdentityCalculator.ComputeCompilationInputIdentity(
+            new[] { snapshot }, Array.Empty<string>(), out _);
+        Assert.NotEqual(fullAfter, fullEditorOnly);
+    }
+
     public void Dispose()
     {
         MethodInfo stopPrep = typeof(RunTestsHandler).GetMethod("StopCoveragePreparation", BindingFlags.Static | BindingFlags.NonPublic)!;

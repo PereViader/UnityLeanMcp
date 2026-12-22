@@ -536,6 +536,77 @@ public sealed class RoslynCompilerHelperTests
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.MethodDeclarationSyntaxType);
     }
 
+    [Fact]
+    public void RoslynReflectionHost_GetCandidateDirectories_OrdersDotNetSdkByPreferCoreClrAndVersion()
+    {
+        string tempData = Path.Combine(Path.GetTempPath(), "roslyn_candidates_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string sdkRoot = Path.Combine(tempData, "DotNetSdk", "sdk");
+            Directory.CreateDirectory(Path.Combine(sdkRoot, "9.0.100", "Roslyn", "bincore"));
+            Directory.CreateDirectory(Path.Combine(sdkRoot, "10.0.303-preview.1", "Roslyn", "bincore"));
+            Directory.CreateDirectory(Path.Combine(sdkRoot, "10.0.303", "Roslyn", "bincore"));
+
+            string scriptingSdkRoot = Path.Combine(tempData, "Resources", "Scripting", "DotNetSdk", "sdk");
+            Directory.CreateDirectory(Path.Combine(scriptingSdkRoot, "11.0.100", "Roslyn", "bincore"));
+
+            string[] coreClrDirs = UnityLeanMcp.RoslynReflectionHost.GetCandidateDirectories(tempData, preferCoreClr: true);
+            Assert.Equal(Path.Combine(sdkRoot, "10.0.303", "Roslyn", "bincore"), coreClrDirs[0]);
+            Assert.Equal(Path.Combine(sdkRoot, "10.0.303-preview.1", "Roslyn", "bincore"), coreClrDirs[1]);
+            Assert.Equal(Path.Combine(sdkRoot, "9.0.100", "Roslyn", "bincore"), coreClrDirs[2]);
+            Assert.Equal(Path.Combine(scriptingSdkRoot, "11.0.100", "Roslyn", "bincore"), coreClrDirs[3]);
+
+            string[] monoDirs = UnityLeanMcp.RoslynReflectionHost.GetCandidateDirectories(tempData, preferCoreClr: false);
+            Assert.Contains("MonoBleedingEdge", monoDirs[0]);
+            Assert.Equal(Path.Combine(scriptingSdkRoot, "11.0.100", "Roslyn", "bincore"), monoDirs[monoDirs.Length - 1]);
+            Assert.Equal(Path.Combine(sdkRoot, "9.0.100", "Roslyn", "bincore"), monoDirs[monoDirs.Length - 2]);
+        }
+        finally
+        {
+            try { Directory.Delete(tempData, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void RoslynCompilerHelper_NormalizeAndDeduplicateReferencePaths_NormalizesRuntimeDirAndDeduplicatesBySimpleName()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "roslyn_dedup_" + Guid.NewGuid().ToString("N"));
+        string runtimeDir = Path.Combine(tempRoot, "runtime");
+        string altDir = Path.Combine(tempRoot, "alt");
+        Directory.CreateDirectory(runtimeDir);
+        Directory.CreateDirectory(altDir);
+
+        try
+        {
+            string runtimeSysRuntime = Path.Combine(runtimeDir, "System.Runtime.dll");
+            string altSysRuntime = Path.Combine(altDir, "System.Runtime.dll");
+            string missingFoo = Path.Combine(altDir, "Foo.dll");
+            string existingFoo = Path.Combine(runtimeDir, "Foo.dll");
+            string uniqueLib = Path.Combine(altDir, "MyUniqueLib.dll");
+
+            File.WriteAllText(runtimeSysRuntime, "rt");
+            File.WriteAllText(altSysRuntime, "alt");
+            File.WriteAllText(existingFoo, "foo");
+            File.WriteAllText(uniqueLib, "uniq");
+
+            var deduped = UnityLeanMcp.RoslynCompilerHelper.NormalizeAndDeduplicateReferencePaths(
+                new[] { altSysRuntime, runtimeSysRuntime, missingFoo, existingFoo, uniqueLib, Path.Combine(altDir, "myuniquelib.dll") },
+                runtimeDir,
+                tempRoot,
+                out var addedPaths);
+
+            Assert.Equal(3, deduped.Count);
+            Assert.Equal(3, addedPaths.Count);
+            Assert.Equal(Path.GetFullPath(runtimeSysRuntime), deduped[0]);
+            Assert.Equal(Path.GetFullPath(existingFoo), deduped[1]);
+            Assert.Equal(Path.GetFullPath(uniqueLib), deduped[2]);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
     private static class SampleDefaultArgTargets
     {
         public static string SingleParam(string value) => value;

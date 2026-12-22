@@ -903,8 +903,8 @@ namespace UnityLeanMcp
                 int commaIdx = assemblyQualifiedTypeName.IndexOf(',');
                 string fullTypeName = commaIdx > 0 ? assemblyQualifiedTypeName.Substring(0, commaIdx).Trim() : assemblyQualifiedTypeName.Trim();
 
-                var assemblies = AppDomain.CurrentDomain.GetAssemblies();
-                for (int i = 0; i < assemblies.Length; i++)
+                var assemblies = UnityRuntimeCompat.GetLoadedAssemblies();
+                for (int i = 0; i < assemblies.Count; i++)
                 {
                     try
                     {
