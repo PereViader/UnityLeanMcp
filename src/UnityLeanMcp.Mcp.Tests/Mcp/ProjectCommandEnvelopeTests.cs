@@ -105,8 +105,12 @@ public class ProjectCommandEnvelopeTests
             ProjectCommandEnvelope.InvalidateCache();
             RealPathResolver.CustomRealPathResolver = p =>
             {
-                calls++;
-                return p.Replace('\\', '/');
+                string normalized = p.Replace('\\', '/');
+                if (normalized == "/fake/project")
+                {
+                    calls++;
+                }
+                return normalized;
             };
 
             string encoded1 = ProjectCommandEnvelope.Encode("/fake/project", "PING");

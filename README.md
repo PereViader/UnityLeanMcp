@@ -109,7 +109,9 @@ If configuring manually, add the following to your MCP client configuration (adj
     "unity-lean-mcp": {
       "command": "dotnet",
       "args": [
-        "UnityLeanMcp.Mcp.dll"
+        "UnityLeanMcp.Mcp.dll",
+        "--project",
+        "C:/Path/To/Your/Project"
       ],
       "cwd": "C:/Path/To/Your/Project/Packages/com.pereviader.unityleanmcp/MCP~/"
     }
@@ -117,7 +119,7 @@ If configuring manually, add the following to your MCP client configuration (adj
 }
 ```
 
-When `cwd` points to the `MCP~` folder, the MCP server automatically resolves the Unity project root from the current working directory. Use **Tools > UnityLeanMcp > Install MCP Configurations** in Unity to configure all installed IDEs and agent clients automatically.
+Every MCP server launch must explicitly target a Unity project via `--project` (or `-p`) or `UNITY_LEAN_MCP_PROJECT_ROOT`. Use **Tools > UnityLeanMcp > Install MCP Configurations** in Unity to configure all installed IDEs and agent clients automatically.
 
 ### Environment Variables & CLI Options
 
@@ -125,13 +127,13 @@ UnityLeanMcp can be configured via command-line options and environment variable
 
 | Variable / Option | Default | Description |
 | :--- | :--- | :--- |
-| **`--project`**, **`-p <path>`** | Discovered | CLI option specifying the path to the Unity project root directory. |
-| **`UNITY_LEAN_MCP_PROJECT_ROOT`** | Discovered | Environment variable specifying the Unity project root directory. Precedence is `--project` > `UNITY_LEAN_MCP_PROJECT_ROOT` > parent directory discovery. |
+| **`--project`**, **`-p <path>`** | Required* | CLI option specifying the path to the Unity project root directory (also supports `--project=<path>` and `-p=<path>`). |
+| **`UNITY_LEAN_MCP_PROJECT_ROOT`** | Required* | Environment variable specifying the Unity project root directory. Precedence is `--project` > `UNITY_LEAN_MCP_PROJECT_ROOT`. |
 | **`UNITY_BATCHMODE`** | `false` | When set to `true`, `1`, or `yes`, auto-started Unity instances launch headlessly with `-batchmode -nographics` (ideal for headless CI/CD). Default auto-start is interactive GUI. |
 | **`UNITY_PATH`** (or `UNITY_EDITOR`) | Discovered | Path to a custom Unity Editor executable or its installation directory, overriding automatic Unity Hub and `PATH` detection. |
 | **`UNITY_LEAN_MCP_POLL_INTERVAL_MS`** | `500` | Polling backoff cap in milliseconds for long-running Editor operations. |
 
-When neither `--project` nor `UNITY_LEAN_MCP_PROJECT_ROOT` is provided, UnityLeanMcp resolves the project root by walking parent directories of the current working directory (`cwd`), then falling back to walking parent directories of the server binary location (`AppContext.BaseDirectory`), until finding `Assets` and `ProjectSettings`.
+\*One of `--project`/`-p` or `UNITY_LEAN_MCP_PROJECT_ROOT` must be provided, and it must point to an existing Unity project directory containing both `Assets` and `ProjectSettings`. There is no automatic parent-directory discovery or fallback; if missing or invalid, the MCP server fails to start and reports the error on `stderr`.
 
 Example MCP client configuration with custom environment variables and CLI options:
 

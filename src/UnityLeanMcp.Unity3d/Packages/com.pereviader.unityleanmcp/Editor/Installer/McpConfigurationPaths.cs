@@ -142,6 +142,59 @@ namespace UnityLeanMcp
             return true;
         }
 
+        public static bool TryGetWorkspaceRelativeProjectPath(
+            string repositoryRoot,
+            string projectRoot,
+            string configPath,
+            out string workspaceRelativePath)
+        {
+            workspaceRelativePath = null;
+            if (string.IsNullOrWhiteSpace(repositoryRoot) ||
+                string.IsNullOrWhiteSpace(projectRoot) ||
+                string.IsNullOrWhiteSpace(configPath))
+            {
+                return false;
+            }
+
+            if (!TryGetWorkspaceRootVariable(configPath, out string variable))
+            {
+                return false;
+            }
+
+            if (!TryGetRepositoryRelativePath(repositoryRoot, projectRoot, out string relativeProjectDir))
+            {
+                return false;
+            }
+
+            string formattedRelative = relativeProjectDir.Trim('/');
+            workspaceRelativePath = string.IsNullOrEmpty(formattedRelative) || formattedRelative == "."
+                ? variable
+                : $"{variable}/{formattedRelative}";
+
+            return true;
+        }
+
+        public static string FormatProjectRootPath(string projectRoot)
+        {
+            if (string.IsNullOrWhiteSpace(projectRoot))
+            {
+                return string.Empty;
+            }
+
+            string normalized = projectRoot.Trim().Replace('\\', '/');
+            while (normalized.Length > 1 && normalized.EndsWith("/", StringComparison.Ordinal))
+            {
+                if (normalized.Length == 3 && char.IsLetter(normalized[0]) && normalized[1] == ':')
+                {
+                    break;
+                }
+
+                normalized = normalized.Substring(0, normalized.Length - 1);
+            }
+
+            return normalized;
+        }
+
         public static bool TryGetRepositoryRelativePath(string repositoryRoot, string targetPath, out string relativePath)
         {
             relativePath = null;

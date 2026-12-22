@@ -181,7 +181,7 @@ namespace UnityLeanMcpTests
             {
                 string path = Path.Combine(root, "mcp.json");
                 File.WriteAllText(path, existing);
-                McpConfigurationWriter.UpdateOrWriteMcpConfig(path, root, "mcpServers", root);
+                McpConfigurationWriter.UpdateOrWriteMcpConfig(path, root, root, "mcpServers", root);
                 string actual = File.ReadAllText(path);
                 var parsed = JsonUtility.FromJson<InstallerDocument>(actual);
                 Assert.That(parsed.keep, Is.EqualTo("untouched"));

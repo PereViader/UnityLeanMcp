@@ -37,6 +37,7 @@ namespace UnityLeanMcp
                 }
 
                 string assetsPath = Application.dataPath;
+                string projectRoot = Path.GetFullPath(Path.Combine(assetsPath, ".."));
                 string rootFolder = McpConfigurationWriter.FindRepositoryRoot(assetsPath);
 
                 // Ensure Antigravity plugin manifest
@@ -59,12 +60,12 @@ namespace UnityLeanMcp
 
                 foreach (string configPath in targetConfigs)
                 {
-                    McpConfigurationWriter.UpdateOrWriteMcpConfig(configPath, mcpDir, "mcpServers", rootFolder);
+                    McpConfigurationWriter.UpdateOrWriteMcpConfig(configPath, mcpDir, projectRoot, "mcpServers", rootFolder);
                     sb.AppendLine($"• {McpConfigurationPaths.MakeRelativePath(rootFolder, configPath).Replace('\\', '/')}");
                 }
 
                 string codexConfigPath = Path.Combine(rootFolder, ".codex", "config.toml");
-                McpConfigurationWriter.AppendCodexMcpConfig(codexConfigPath, mcpDir);
+                McpConfigurationWriter.AppendCodexMcpConfig(codexConfigPath, mcpDir, projectRoot);
                 sb.AppendLine($"• {McpConfigurationPaths.MakeRelativePath(rootFolder, codexConfigPath).Replace('\\', '/')}");
 
                 Debug.Log($"[UnityLeanMcp] {sb}");

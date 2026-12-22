@@ -211,7 +211,8 @@ public class McpProtocolTests
     {
         string dllPath = McpTestClient.GetSubsystemServerDllPath();
         string tempDir = Path.Combine(Path.GetTempPath(), $"unity-lean-mcp-res-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(Path.Combine(tempDir, "Assets"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "ProjectSettings"));
 
         try
         {
@@ -279,7 +280,11 @@ public class McpProtocolTests
             Assert.Equal(InspectHelpCatalog.ResourceMimeType, contents[0].GetProperty("mimeType").GetString());
             Assert.Equal(InspectHelpCatalog.FullHelpText, contents[0].GetProperty("text").GetString());
 
-            Assert.Empty(Directory.GetFileSystemEntries(tempDir));
+            string[] entries = Directory.GetFileSystemEntries(tempDir)
+                .Select(Path.GetFileName)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray()!;
+            Assert.Equal(new[] { "Assets", "ProjectSettings" }, entries);
 
             await writer.WriteLineAsync("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"resources/read\",\"params\":{\"uri\":\"unity://unknown/resource\"}}");
             await writer.FlushAsync();
@@ -301,6 +306,138 @@ public class McpProtocolTests
             {
                 Directory.Delete(tempDir, recursive: true);
             }
+        }
+    }
+
+    [Fact]
+    public async Task StdioStartup_WithoutProjectRootOrEnv_FailsEvenFromUnityProjectOrMcpDirectory()
+    {
+        string dllPath = McpTestClient.GetSubsystemServerDllPath();
+        string unityProjectRoot = McpTestClient.GetUnityProjectRoot();
+        string[] workingDirectories =
+        {
+            unityProjectRoot,
+            Path.Combine(unityProjectRoot, "Packages", "com.pereviader.unityleanmcp", "MCP~")
+        };
+
+        foreach (string workingDir in workingDirectories)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "dotnet",
+                Arguments = $"\"{dllPath}\"",
+                WorkingDirectory = Directory.Exists(workingDir) ? workingDir : unityProjectRoot,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardInputEncoding = Encoding.UTF8,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            psi.Environment.Remove("UNITY_LEAN_MCP_PROJECT_ROOT");
+
+            using var proc = Process.Start(psi);
+            Assert.NotNull(proc);
+            proc.StandardInput.Close();
+
+            string stdout = await proc.StandardOutput.ReadToEndAsync();
+            string stderr = await proc.StandardError.ReadToEndAsync();
+            Assert.True(proc.WaitForExit(10000));
+
+            Assert.Equal(1, proc.ExitCode);
+            Assert.Equal(string.Empty, stdout);
+            Assert.Contains("--project", stderr);
+            Assert.Contains("UNITY_LEAN_MCP_PROJECT_ROOT", stderr);
+        }
+    }
+
+    [Fact]
+    public async Task StdioStartup_WithNonUnityProjectDirectory_FailsOnStderrWithNoStdout()
+    {
+        string dllPath = McpTestClient.GetSubsystemServerDllPath();
+        string tempDir = Path.Combine(Path.GetTempPath(), $"unity-lean-mcp-invalid-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "dotnet",
+                Arguments = $"\"{dllPath}\" --project \"{tempDir}\"",
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardInputEncoding = Encoding.UTF8,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            psi.Environment.Remove("UNITY_LEAN_MCP_PROJECT_ROOT");
+
+            using var proc = Process.Start(psi);
+            Assert.NotNull(proc);
+            proc.StandardInput.Close();
+
+            string stdout = await proc.StandardOutput.ReadToEndAsync();
+            string stderr = await proc.StandardError.ReadToEndAsync();
+            Assert.True(proc.WaitForExit(10000));
+
+            Assert.Equal(1, proc.ExitCode);
+            Assert.Equal(string.Empty, stdout);
+            Assert.Contains("Assets", stderr);
+            Assert.Contains("ProjectSettings", stderr);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task StdioStartup_WithEnvProjectRoot_CompletesInitializeHandshake()
+    {
+        string dllPath = McpTestClient.GetSubsystemServerDllPath();
+        string projectRoot = McpTestClient.GetUnityProjectRoot();
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            Arguments = $"\"{dllPath}\"",
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = Encoding.UTF8,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        psi.Environment["UNITY_LEAN_MCP_PROJECT_ROOT"] = projectRoot;
+
+        using var proc = Process.Start(psi);
+        Assert.NotNull(proc);
+
+        proc.ErrorDataReceived += (_, _) => { };
+        proc.BeginErrorReadLine();
+
+        await proc.StandardInput.WriteLineAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"xunit-test\",\"version\":\"1.0\"}}}");
+        await proc.StandardInput.FlushAsync();
+
+        string? initResponse = await proc.StandardOutput.ReadLineAsync();
+        Assert.NotNull(initResponse);
+        using var initDoc = JsonDocument.Parse(initResponse);
+        Assert.True(initDoc.RootElement.TryGetProperty("result", out _));
+
+        proc.StandardInput.Close();
+        if (!proc.WaitForExit(3000))
+        {
+            proc.Kill(true);
         }
     }
 }

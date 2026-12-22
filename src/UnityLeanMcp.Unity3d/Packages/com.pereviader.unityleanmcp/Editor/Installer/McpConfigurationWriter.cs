@@ -24,9 +24,12 @@ namespace UnityLeanMcp
             return Path.GetFullPath(Path.Combine(assetsPath, ".."));
         }
 
-        public static void UpdateOrWriteMcpConfig(string configPath, string mcpDir,
+        public static void UpdateOrWriteMcpConfig(string configPath, string mcpDir, string projectRoot,
             string rootKey = "mcpServers", string repositoryRoot = null)
         {
+            if (string.IsNullOrWhiteSpace(projectRoot))
+                throw new ArgumentException("Project root cannot be null or empty.", nameof(projectRoot));
+
             string normalizedPath = configPath.Replace('\\', '/');
             if (normalizedPath.EndsWith("/.vscode/mcp.json", StringComparison.OrdinalIgnoreCase) ||
                 normalizedPath.Equals(".vscode/mcp.json", StringComparison.OrdinalIgnoreCase))
@@ -55,12 +58,16 @@ namespace UnityLeanMcp
             if (McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(repositoryRoot, resolvedMcpDir, configPath, out string relative))
                 resolvedMcpDir = relative;
 
+            string resolvedProjectRoot = McpConfigurationPaths.FormatProjectRootPath(projectRoot);
+            if (McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(repositoryRoot, resolvedProjectRoot, configPath, out string relativeProject))
+                resolvedProjectRoot = relativeProject;
+
             if (McpConfigurationPaths.UsesDllPathArgument(configPath))
             {
                 servers["unity-lean-mcp"] = new Dictionary<string, object>
                 {
                     ["command"] = "dotnet",
-                    ["args"] = new List<object> { resolvedMcpDir + "UnityLeanMcp.Mcp.dll" }
+                    ["args"] = new List<object> { resolvedMcpDir + "UnityLeanMcp.Mcp.dll", "--project", resolvedProjectRoot }
                 };
             }
             else
@@ -68,7 +75,7 @@ namespace UnityLeanMcp
                 servers["unity-lean-mcp"] = new Dictionary<string, object>
                 {
                     ["command"] = "dotnet",
-                    ["args"] = new List<object> { "UnityLeanMcp.Mcp.dll" },
+                    ["args"] = new List<object> { "UnityLeanMcp.Mcp.dll", "--project", resolvedProjectRoot },
                     ["cwd"] = resolvedMcpDir
                 };
             }
@@ -80,8 +87,11 @@ namespace UnityLeanMcp
             AtomicFileWriter.Write(path, content, null, attempts: 1, retryDelayMs: 0);
         }
 
-        public static void AppendCodexMcpConfig(string configPath, string mcpDir)
+        public static void AppendCodexMcpConfig(string configPath, string mcpDir, string projectRoot)
         {
+            if (string.IsNullOrWhiteSpace(projectRoot))
+                throw new ArgumentException("Project root cannot be null or empty.", nameof(projectRoot));
+
             string formattedMcpDir = mcpDir.Replace('\\', '/');
             if (!formattedMcpDir.EndsWith("/"))
             {
@@ -89,10 +99,12 @@ namespace UnityLeanMcp
             }
             formattedMcpDir = EscapeTomlBasicString(formattedMcpDir);
 
+            string formattedProjectRoot = EscapeTomlBasicString(McpConfigurationPaths.FormatProjectRootPath(projectRoot));
+
             string codexTomlSnippet =
                 "[mcp_servers.unity-lean-mcp]\n" +
                 "command = \"dotnet\"\n" +
-                "args = [\"UnityLeanMcp.Mcp.dll\"]\n" +
+                $"args = [\"UnityLeanMcp.Mcp.dll\", \"--project\", \"{formattedProjectRoot}\"]\n" +
                 $"cwd = \"{formattedMcpDir}\"\n" +
                 "tool_timeout_sec = 1800\n";
 

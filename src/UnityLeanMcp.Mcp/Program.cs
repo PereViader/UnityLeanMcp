@@ -19,11 +19,11 @@ if (args.Contains("--help") || args.Contains("-h"))
     Console.WriteLine("  UnityLeanMcp.Mcp [options]");
     Console.WriteLine();
     Console.WriteLine("Options:");
-    Console.WriteLine("  -p, --project <path>    Path to Unity project root directory.");
+    Console.WriteLine("  -p, --project <path>    Required (or set UNITY_LEAN_MCP_PROJECT_ROOT). Path to Unity project root directory.");
     Console.WriteLine("  -h, --help              Show command line help.");
     Console.WriteLine();
     Console.WriteLine("Environment variables:");
-    Console.WriteLine("  UNITY_LEAN_MCP_PROJECT_ROOT  Path to Unity project root directory.");
+    Console.WriteLine("  UNITY_LEAN_MCP_PROJECT_ROOT  Required (or pass --project / -p). Path to Unity project root directory.");
     Console.WriteLine("  UNITY_PATH                   Path to Unity Editor executable.");
     Console.WriteLine("  UNITY_EDITOR                 Path to Unity Editor executable.");
     Console.WriteLine("  UNITY_BATCHMODE              Auto-start Unity in headless batchmode (true/1).");
@@ -31,33 +31,22 @@ if (args.Contains("--help") || args.Contains("-h"))
     return 0;
 }
 
-string? projectPath = null;
-for (int i = 0; i < args.Length; i++)
+if (!Program.TryResolveProjectRoot(
+        args,
+        Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_PROJECT_ROOT"),
+        out string? resolvedProjectRoot,
+        out string? projectResolutionError))
 {
-    if ((args[i] == "--project" || args[i] == "-p") && i + 1 < args.Length)
-    {
-        projectPath = args[++i];
-    }
+    Console.Error.WriteLine($"[UnityLeanMcp] {projectResolutionError}");
+    return 1;
 }
-
-if (string.IsNullOrWhiteSpace(projectPath))
-{
-    projectPath = Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_PROJECT_ROOT");
-}
-
-if (string.IsNullOrWhiteSpace(projectPath))
-{
-    projectPath = Program.ResolveProjectRoot();
-}
-
-string resolvedProjectRoot = Path.GetFullPath(projectPath);
 
 var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { Args = args });
 
 // Direct all console logging to stderr to prevent log pollution on stdout (used by MCP stdio transport)
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 
-builder.Services.AddSingleton<IUnityPathResolver>(new UnityPathResolver(resolvedProjectRoot));
+builder.Services.AddSingleton<IUnityPathResolver>(new UnityPathResolver(resolvedProjectRoot!));
 builder.Services.AddSingleton<IUnityExecutableLocator, UnityExecutableLocator>();
 builder.Services.AddSingleton<IUnityLogScanner, UnityLogScanner>();
 builder.Services.AddSingleton<IUnitySocketTransport, UnitySocketTransport>();
@@ -102,58 +91,91 @@ return 0;
 
 internal partial class Program
 {
-    internal static string ResolveProjectRoot(string? currentDirectory = null, string? baseDirectory = null)
+    internal static bool TryResolveProjectRoot(
+        string[] args,
+        string? envProjectRoot,
+        out string? resolvedProjectRoot,
+        out string? errorMessage)
     {
-        string current = string.IsNullOrWhiteSpace(currentDirectory)
-            ? Directory.GetCurrentDirectory()
-            : currentDirectory;
+        resolvedProjectRoot = null;
+        errorMessage = null;
 
-        if (TryFindUnityProjectRoot(current, out string? currentProjectRoot))
+        bool hasProjectFlag = false;
+        string? cliProjectPath = null;
+
+        for (int i = 0; i < args.Length; i++)
         {
-            return currentProjectRoot!;
+            string arg = args[i];
+            if (arg == "--project" || arg == "-p")
+            {
+                hasProjectFlag = true;
+                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+                {
+                    errorMessage = $"Option '{arg}' requires a non-empty Unity project root path.";
+                    return false;
+                }
+
+                cliProjectPath = args[++i];
+            }
+            else if (arg.StartsWith("--project=", StringComparison.Ordinal))
+            {
+                hasProjectFlag = true;
+                string value = arg.Substring("--project=".Length);
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    errorMessage = "Option '--project=' requires a non-empty Unity project root path.";
+                    return false;
+                }
+
+                cliProjectPath = value;
+            }
+            else if (arg.StartsWith("-p=", StringComparison.Ordinal))
+            {
+                hasProjectFlag = true;
+                string value = arg.Substring("-p=".Length);
+                if (string.IsNullOrWhiteSpace(value))
+                {
+                    errorMessage = "Option '-p=' requires a non-empty Unity project root path.";
+                    return false;
+                }
+
+                cliProjectPath = value;
+            }
         }
 
-        string fallbackBase = string.IsNullOrWhiteSpace(baseDirectory)
-            ? AppContext.BaseDirectory
-            : baseDirectory;
-
-        if (TryFindUnityProjectRoot(fallbackBase, out string? baseProjectRoot))
+        string? projectPath = hasProjectFlag ? cliProjectPath : envProjectRoot;
+        if (string.IsNullOrWhiteSpace(projectPath))
         {
-            return baseProjectRoot!;
-        }
-
-        return current;
-    }
-
-    private static bool TryFindUnityProjectRoot(string startDirectory, out string? projectRoot)
-    {
-        projectRoot = null;
-        if (string.IsNullOrWhiteSpace(startDirectory))
-        {
+            errorMessage = "A Unity project root path is required. Pass '--project <path>' (or '-p <path>') or set the 'UNITY_LEAN_MCP_PROJECT_ROOT' environment variable.";
             return false;
         }
 
-        var dir = new DirectoryInfo(startDirectory);
-        while (dir != null)
+        string fullPath;
+        try
         {
-            if (Directory.Exists(Path.Combine(dir.FullName, "Assets")) &&
-                Directory.Exists(Path.Combine(dir.FullName, "ProjectSettings")))
-            {
-                projectRoot = dir.FullName;
-                return true;
-            }
-
-            string candidate = Path.Combine(dir.FullName, "src", "UnityLeanMcp.Unity3d");
-            if (Directory.Exists(Path.Combine(candidate, "Assets")) &&
-                Directory.Exists(Path.Combine(candidate, "ProjectSettings")))
-            {
-                projectRoot = candidate;
-                return true;
-            }
-
-            dir = dir.Parent;
+            fullPath = Path.GetFullPath(projectPath.Trim());
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Invalid Unity project root path '{projectPath}': {ex.Message}";
+            return false;
         }
 
-        return false;
+        if (!Directory.Exists(fullPath))
+        {
+            errorMessage = $"Unity project root directory does not exist: '{fullPath}'.";
+            return false;
+        }
+
+        string assetsDir = Path.Combine(fullPath, "Assets");
+        string projectSettingsDir = Path.Combine(fullPath, "ProjectSettings");
+        if (!Directory.Exists(assetsDir) || !Directory.Exists(projectSettingsDir))
+        {
+            errorMessage = $"Directory '{fullPath}' is not a valid Unity project root (expected both 'Assets' and 'ProjectSettings' subdirectories).";
+            return false;
+        }
+
+        resolvedProjectRoot = fullPath;
+        return true;
     }
 }
