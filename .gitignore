@@ -63,6 +63,7 @@ ExportedObj/
 !src/**/*.csproj
 !src/**/*.sln
 src/UnityLeanMcp.Unity3d/**/*.csproj
+src/UnityLeanMcp.Unity3d/**/*.csproj.meta
 src/UnityLeanMcp.Unity3d/**/*.sln
 src/UnityLeanMcp.Unity7/**/*.csproj
 src/UnityLeanMcp.Unity7/**/*.sln
