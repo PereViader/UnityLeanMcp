@@ -2,140 +2,175 @@
 
 # UnityLeanMcp
 
-A lean, native **Model Context Protocol (MCP)** server that connects AI coding agents (Antigravity, Claude Code, Cursor, VS Code, Codex) directly to the Unity Editor without polluting the context window.
+A fast, minimal **Model Context Protocol (MCP)** server that connects AI coding agents (**Antigravity, Claude Code, Cursor, VS Code, and Codex**) directly to your Unity Editor—without bloating the model's context window or breaking across domain reloads.
 
-By communicating with a running Unity Editor via loopback TCP sockets and exposing standard JSON-RPC stdio MCP tools, UnityLeanMcp enables sub-second compilation feedback, instant test execution, and dynamic C# evaluation without shell quoting issues, slow batchmode restarts, or heavy token overhead.
+Instead of exposing dozens of single-purpose tools, UnityLeanMcp gives your agent **4 composable primitives**: compile/refresh, run C# directly inside the Editor, run EditMode/PlayMode tests, and inspect code coverage.
 
 ---
 
-## MCP Tools
+## Why UnityLeanMcp vs. Official Unity MCP?
 
-UnityLeanMcp provides 4 focused, token-optimized MCP tools:
+Unity's official `unity mcp` CLI and larger community bridges expose wide catalogs of specialized tools for individual Editor actions. UnityLeanMcp takes a deliberately lean, code-first approach designed around how modern coding agents actually work:
 
-| Tool | Description |
+| | **UnityLeanMcp** | **Official Unity MCP (`unity mcp`)** |
+| :--- | :--- | :--- |
+| **Tool surface & token cost** | **4 tools** (`unity_refresh`, `unity_eval`, `unity_test`, `unity_coverage`) + on-demand `unity://inspect/help` cheatsheet. Minimal prompt overhead on every turn. | Broad multi-tool catalog—more schema tokens loaded into every conversation. |
+| **Expressiveness** | Full C# + `UnityEditor` API via `unity_eval` (with top-level `await` and token-bounded `Inspect.*` helpers). Complex scene queries, audits, or edits happen in a single round-trip. | Predefined per-action tools; multi-step queries or custom Editor APIs often require chaining many calls. |
+| **Unity version support** | **Unity 2021.3 LTS through Unity 6+** (no Unity AI subscription or cloud dependency). | **Unity 6.0 LTS+** only. |
+| **Auto-start & reload safety** | Automatically launches Unity if it isn't running, waits for busy work, and recovers cleanly across script recompilation and domain reloads. | Targets active Editor sessions. |
+| **Multi-project & git worktree isolation** | Every MCP host is strictly bound to `--project <path>` and verifies project identity on every socket command. Antigravity gets a per-checkout hashed server key (`unity-lean-mcp_<hash>`) so parallel projects and git worktrees never collide. | Standard client-managed connections. |
+| **Testing & code coverage** | First-class EditMode/PlayMode test runner with regex/category/failed-only filters and **in-memory line coverage** (`unity_coverage`), plus visual captures (`Inspect.Capture*`) without dirtying scenes. | General Editor automation focus. |
+
+> **When to pick which:** If you are on Unity 6+ and prefer first-party declarative tools over C# evaluation, Unity's official CLI is a solid option. If you want minimal token overhead, Unity 2021.3+ support, rock-solid test/coverage loops, or parallel AI agents working across multiple projects and git worktrees, UnityLeanMcp is built for that.
+
+---
+
+## What Your Agent Can Do
+
+### The 4 MCP Tools
+
+| Tool | What it does |
 | :--- | :--- |
-| **`unity_refresh`** | Refreshes AssetDatabase and returns compiler and asset import diagnostics (including shader errors, import failures, and missing scripts). C# compiler errors persist across no-op refreshes. Normal refreshes are fast when unchanged; set `clean: true` only when a more expensive full script recompilation is needed to recover from a stale or corrupted compiler cache. |
-| **`unity_eval`** | Evaluates C# top-level statements in-memory against the active Unity Editor with top-level `await` and `return <value>;`. Pre-imports `System`, `System.Collections.Generic`, `System.Linq`, `UnityEngine`, `UnityEditor`, and `UnityLeanMcp` (`Inspect.*` helpers; read the `unity://inspect/help` MCP resource for the cheatsheet). |
-| **`unity_test`** | Runs EditMode/PlayMode tests with failure diagnostics. Supports `coverage: true` to record in-memory code coverage without disk snapshots. |
-| **`unity_coverage`** | Queries in-memory code coverage for specified files or directories (recursively evaluating all contained C# scripts) from the latest test run without re-running tests. Reports line coverage percentages sorted from lowest to highest coverage, lists uncovered line spans for each file, and supports `uncoveredOnly: true` to omit 100%-covered and 0-point files while preserving scope aggregate totals. |
+| **`unity_refresh`** | Refreshes `AssetDatabase` and returns C# compiler errors, shader errors, import failures, and missing scripts. Fast when nothing changed; supports `clean: true` for a full recompile if the compiler cache is stale. |
+| **`unity_eval`** | Runs C# top-level statements (including top-level `await` and `return <value>;`) inside the live Unity Editor. Automatically refreshes/compiles first (except during PlayMode, so runtime state is preserved). |
+| **`unity_test`** | Runs EditMode or PlayMode tests with exact name, .NET regex, category, assembly, or `failedOnly` filters. Set `coverage: true` to record in-memory code coverage during the run. |
+| **`unity_coverage`** | Queries line coverage and uncovered line spans for files or folders from the latest test run—without re-running tests. Supports `uncoveredOnly: true`. |
 
-> **Auto-Start & Warm Instance**: If Unity is not running when an operation is requested, UnityLeanMcp automatically starts the Unity Editor in normal interactive mode first and keeps it running for subsequent commands.
+> **Auto-Start & Warm Editor:** If Unity is closed when your agent calls a tool, UnityLeanMcp launches the right Unity Editor automatically and keeps it warm for subsequent calls.
 
-### MCP Resources
+### Built-In `Inspect.*` Helpers
 
-| URI | Description |
-| :--- | :--- |
-| **`unity://inspect/help`** | Read-only cheatsheet of all built-in `Inspect.*` helper signatures, served directly by the MCP host without launching Unity or triggering compilation. |
+Every `unity_eval` snippet pre-imports `UnityLeanMcp.Inspect`—a set of recursion-safe, token-bounded (64 KiB cap), read-only helpers so your agent can inspect scenes, UI, prefabs, assets, console logs, and screenshots without writing boilerplate or accidentally leaking materials (`sharedMaterial` is used instead of `material`).
 
-### `Inspect` Helpers (`unity_eval`)
+Your agent can load the full cheatsheet on demand via the **`unity://inspect/help`** MCP resource (without launching Unity).
 
-Top-level statements evaluated with `unity_eval` automatically import `UnityLeanMcp.Inspect`. These helpers provide token-bounded, recursion-safe scene and object introspection designed for AI agents without polluting the context window. Output is capped at 64 KiB (65,536 characters) and avoids mutating getters (such as `Renderer.material`, using safe `sharedMaterial` instead to avoid scene leaks):
+```csharp
+// Inspect the active scene hierarchy up to depth 3
+return Inspect.Hierarchy(maxDepth: 3);
+
+// Find objects by wildcard and inspect a component
+return Inspect.Find("*Player*");
+
+// Capture an off-screen PNG of a prefab without dirtying the scene
+return Inspect.CaptureTarget("Assets/Prefabs/Enemy.prefab");
+```
+
+<details>
+<summary><strong>Full <code>Inspect.*</code> helper reference</strong></summary>
 
 | Category | Method | Description |
 | :--- | :--- | :--- |
-| **Scene & Hierarchy** | `Inspect.Hierarchy([root], [maxDepth], [maxItems], [includeUiDetails])` | Formatted hierarchy tree of active/loaded scenes, open Prefab Stage, a root `GameObject`/`Transform`, or a scene/prefab by name (supports `includeUiDetails: true` for compact uGUI rect, canvas, text, and raycast tokens). |
-| | `Inspect.UIDocument([root], [maxDepth], [maxItems])` | Traverses UI Toolkit `UIDocument` instances or `VisualElement` trees with element types, classes, layout rects, and text content. |
-| | `Inspect.PrefabStage([maxDepth], [maxItems])` | Inspects active Prefab Stage (asset path, mode, root GameObject, dirty state, auto-save status, and contents hierarchy). |
-| | `Inspect.Find(namePattern, [includeInactive], [maxItems])` | Finds GameObjects across an active Prefab Stage and loaded scenes by substring or wildcard glob pattern (e.g. `*Player*`). |
-| | `Inspect.FindByComponent(typeName, [includeInactive], [maxItems])` | Finds GameObjects carrying a component matching a type name, full type name, base type, interface, or wildcard pattern across an active Prefab Stage and loaded scenes. |
-| | `Inspect.Audit([targetOrAssetPath], [maxPrefabs], [maxIssuesPerCategory], [cancellationToken])` / `Inspect.Audit(root, [maxIssuesPerCategory], [cancellationToken])` | Performs a one-shot integrity audit across an active Prefab Stage and loaded scenes, a `GameObject` subtree, a loaded scene, a prefab asset path, or a folder of prefabs (detecting missing scripts, broken `ObjectReference`s, broken `UnityEvent` listeners, error shaders, error materials, duplicate `AudioListener`/`EventSystem`, and missing `MainCamera` tag). Costly operation—run on the smallest appropriate subset. |
-| | `Inspect.SceneState()` | Summarizes loaded scenes, active scene, active Prefab Stage (if open), root object count, and dirty state. |
-| **Objects & Components** | `Inspect.GameObject(gameObject, [maxItems])` | Detailed inspection of active state, tag, layer, components, and children (`RectTransform` and `Canvas` aware). |
+| **Scene & Hierarchy** | `Inspect.Hierarchy([root], [maxDepth], [maxItems], [includeUiDetails])` | Formatted hierarchy tree of loaded scenes, open Prefab Stage, a root `GameObject`/`Transform`, or a scene/prefab by name (with optional compact uGUI rect/canvas/text details). |
+| | `Inspect.UIDocument([root], [maxDepth], [maxItems])` | Traverses UI Toolkit `UIDocument` instances or `VisualElement` trees with element types, classes, layout rects, and text. |
+| | `Inspect.PrefabStage([maxDepth], [maxItems])` | Inspects the active Prefab Stage (asset path, mode, root, dirty state, auto-save status, and hierarchy). |
+| | `Inspect.Find(namePattern, [includeInactive], [maxItems])` | Finds GameObjects across an active Prefab Stage and loaded scenes by substring or wildcard glob (e.g. `*Player*`). |
+| | `Inspect.FindByComponent(typeName, [includeInactive], [maxItems])` | Finds GameObjects carrying a component matching a type name, full type name, base type, interface, or wildcard pattern. |
+| | `Inspect.Audit([targetOrAssetPath], [maxPrefabs], [maxIssuesPerCategory], [cancellationToken])` | One-shot integrity audit for missing scripts, broken `ObjectReference`s, broken `UnityEvent` listeners, error shaders/materials, duplicate `AudioListener`/`EventSystem`, and missing `MainCamera` tag. |
+| | `Inspect.SceneState()` | Summarizes loaded scenes, active scene, active Prefab Stage, root object count, and dirty state. |
+| **Objects & Components** | `Inspect.GameObject(gameObject, [maxItems])` | Active state, tag, layer, components, and children (`RectTransform` and `Canvas` aware). |
 | | `Inspect.Component(component, [maxItems])` | Serialized fields and properties without instantiating copies or mutating state. |
 | | `Inspect.Object(target, [maxDepth], [maxItems])` | General reflection-based inspection of arbitrary C# objects or collections. |
-| | `Inspect.PrefabOverrides(instance, [maxItems])` | Lists added/removed components and property deltas on a prefab instance relative to the source asset. |
+| | `Inspect.PrefabOverrides(instance, [maxItems])` | Added/removed components and property deltas on a prefab instance relative to its source asset. |
 | **Assets & Prefabs** | `Inspect.FindAsset(nameOrPath)` | Resolves asset details (type, GUID, main path) by name or relative path. |
-| | `Inspect.FindAssets([filter], [type], [label], [maxItems])` | Searches project assets via AssetDatabase filters (`filter`, `t:type`, `l:label`). |
-| | `Inspect.FindPrefabs([filter], [maxItems])` | Finds prefabs in the project matching an optional filter. |
-| | `Inspect.Dependencies(assetPath, [recursive], [maxItems])` | Enumerates asset dependencies with normalized paths, type annotations, and truncation limits. |
-| | `Inspect.Referencers(targetAssetPath, [searchFolder], [maxItems])` | Queries project assets in a folder that reference or depend on the target asset. |
-| **Visual Capture** | `await Inspect.CaptureGameView([outputPath], [superSize], [cancellationToken])` | Captures what the player sees in the Game View (all composited cameras, `ScreenSpaceOverlay` Canvases, and UI Toolkit `UIDocument`s) to a PNG. |
-| | `Inspect.CaptureCamera([outputPath], [width], [height], [camera])` | Captures a frame from the specified `Camera` or `Camera.main` to a PNG. |
-| | `Inspect.CaptureSceneView([outputPath], [width], [height])` | Captures the active Editor `SceneView` camera to a PNG. |
-| | `Inspect.CaptureTarget(target, [outputPath], [width], [height], [viewDirection])` | Captures an auto-framed off-screen PNG of a scene/Prefab Stage `GameObject` or uninstantiated prefab asset without modifying scene cameras or dirty state. |
-| **Editor** | `Inspect.Console([severity], [filter], [maxItems], [includeStackTrace])` | Reads and formats Unity Console entries (collapsed with occurrence counts, optional severity/regex filter and stack traces) without mutating Console state. |
-| | `Inspect.Selection([maxItems])` | Inspects currently selected GameObjects, assets, or active object in the Editor. |
+| | `Inspect.FindAssets([filter], [type], [label], [maxItems])` | Searches project assets via `AssetDatabase` filters (`filter`, `t:type`, `l:label`). |
+| | `Inspect.FindPrefabs([filter], [maxItems])` | Finds prefabs matching an optional filter. |
+| | `Inspect.Dependencies(assetPath, [recursive], [maxItems])` | Enumerates asset dependencies with normalized paths and type annotations. |
+| | `Inspect.Referencers(targetAssetPath, [searchFolder], [maxItems])` | Finds assets in a folder that reference or depend on a target asset. |
+| **Visual Capture** | `await Inspect.CaptureGameView([outputPath], [superSize], [cancellationToken])` | Captures the composited Game View (cameras, `ScreenSpaceOverlay` Canvases, UI Toolkit `UIDocument`s) to PNG. |
+| | `Inspect.CaptureCamera([outputPath], [width], [height], [camera])` | Captures a frame from a specified `Camera` or `Camera.main` to PNG. |
+| | `Inspect.CaptureSceneView([outputPath], [width], [height])` | Captures the active Editor `SceneView` camera to PNG. |
+| | `Inspect.CaptureTarget(target, [outputPath], [width], [height], [viewDirection])` | Captures an auto-framed off-screen PNG of a scene/Prefab Stage `GameObject` or uninstantiated prefab asset without modifying cameras or dirty state. |
+| **Editor** | `Inspect.Console([severity], [filter], [maxItems], [includeStackTrace])` | Reads collapsed Unity Console entries (with counts, optional severity/regex filter, and stack traces) without clearing or mutating the Console. |
+| | `Inspect.Selection([maxItems])` | Inspects currently selected GameObjects, assets, or active object. |
 | | `Inspect.MainCamera()` | Properties of `Camera.main` (transform, clear flags, culling mask, FOV, clipping planes). |
 
-Call these directly inside `unity_eval`:
-
-```csharp
-// Inspect scene hierarchy up to depth 3
-return Inspect.Hierarchy(maxDepth: 3);
-
-// Inspect the currently active Prefab Stage
-return Inspect.PrefabStage();
-
-// Find GameObjects by wildcard pattern
-return Inspect.Find("*Player*");
-```
+</details>
 
 ---
 
-## Installation & Setup
+## Quick Start
 
 ### 1. Requirements
-- **.NET 10.0 Runtime or SDK** (`dotnet`).
-- **Unity**: Version 2021.3 or higher.
+- **.NET 10.0 Runtime or SDK** (`dotnet` on `PATH`)
+- **Unity 2021.3 or higher**
 
-### 2. Install the Package
+### 2. Install the Unity Package
 
 [Install from OpenUPM](https://openupm.com/packages/com.pereviader.unityleanmcp/#modal-manualinstallation):
 ```bash
 openupm add com.pereviader.unityleanmcp
 ```
 
-### 3. Install MCP Configurations
+### 3. Generate MCP Client Configurations
 
-In the Unity Editor menu, select:
-**Tools > UnityLeanMcp > Install MCP Configurations**
+You can install configs either from the Unity Editor or directly from the command line:
 
-This automatically creates or updates the configuration files for:
-- **Antigravity**: `.agents/plugins/unity-lean-mcp/mcp_config.json` (uses `${PLUGIN_ROOT}/../../..` in `args`, no `cwd`, portable in version control)
-- **VS Code**: `.vscode/mcp.json` (uses `${workspaceFolder}`, portable in version control)
-- **Cursor**: `.cursor/mcp.json` (absolute `cwd`, gitignored)
-- **Claude Code**: `.mcp.json` (uses `${CLAUDE_PROJECT_DIR:-.}` in `args`, no `cwd`, portable in version control)
-- **Codex**: `.codex/config.toml` (absolute `cwd`, sets `tool_timeout_sec = 1800`, gitignored)
+- **In Unity Editor:** select **Tools > UnityLeanMcp > Install MCP Configurations**
+- **From the CLI (no Unity UI needed):** run from your repository root:
+  ```bash
+  dotnet <path-to-MCP~>/UnityLeanMcp.Mcp.dll install [--workspace <workspaceRoot>] [--project <unityProjectRoot>]
+  ```
+  `--workspace` defaults to the current working directory and `--project` defaults to the workspace root.
 
-All clients execute `dotnet` against the package's `MCP~/UnityLeanMcp.Mcp.dll`: Claude Code and Antigravity pass the anchored DLL path directly in `args` (without `cwd`), while VS Code, Cursor, and Codex set `cwd` to `MCP~/` and pass `args: ["UnityLeanMcp.Mcp.dll"]`.
+This creates or updates configurations for all supported clients:
 
-### Manual MCP Server Configuration
+| Client | Generated file | Notes |
+| :--- | :--- | :--- |
+| **Antigravity** | `.agents/plugins/unity-lean-mcp/mcp_config.json` (+ `plugin.json`) | Uses `${PLUGIN_ROOT}/../../..` and a per-checkout hashed server key (`unity-lean-mcp_<hash>`) so projects and git worktrees never collide. **Gitignore this folder.** |
+| **VS Code** | `.vscode/mcp.json` | Uses `${workspaceFolder}`. Portable in Git. |
+| **Claude Code** | `.mcp.json` | Uses `${CLAUDE_PROJECT_DIR:-.}`. Portable in Git. |
+| **Cursor** | `.cursor/mcp.json` | Uses machine-specific absolute paths. **Gitignore this file.** |
+| **Codex** | `.codex/config.toml` | Uses machine-specific absolute paths (`tool_timeout_sec = 1800`). **Gitignore this folder.** |
 
-If configuring manually, add the following to your MCP client configuration (adjusting `cwd` as needed):
-
-```json
-{
-  "mcpServers": {
-    "unity-lean-mcp": {
-      "command": "dotnet",
-      "args": [
-        "UnityLeanMcp.Mcp.dll",
-        "--project",
-        "C:/Path/To/Your/Project"
-      ],
-      "cwd": "C:/Path/To/Your/Project/Packages/com.pereviader.unityleanmcp/MCP~/"
-    }
-  }
-}
+Recommended `.gitignore` entries:
+```gitignore
+.agents/plugins/unity-lean-mcp/
+.cursor/mcp.json
+.codex/
 ```
 
-Every MCP server launch must explicitly target a Unity project via `--project` (or `-p`) or `UNITY_LEAN_MCP_PROJECT_ROOT`. Use **Tools > UnityLeanMcp > Install MCP Configurations** in Unity to configure all installed IDEs and agent clients automatically.
+---
 
-### Environment Variables & CLI Options
+## Using UnityLeanMcp with Git Worktrees
 
-UnityLeanMcp can be configured via command-line options and environment variables for CI/CD pipelines, Docker containers, or non-standard project layouts:
+Running parallel AI agents in separate git worktrees of the same Unity project is a first-class workflow. Because gitignored MCP configs (`.agents/plugins/unity-lean-mcp/`, `.cursor/mcp.json`, `.codex/config.toml`) are checkout-specific and not copied by `git worktree add`, run the CLI installer once in each new worktree—**no need to open the Unity Editor UI first**:
 
-| Variable / Option | Default | Description |
+### Unity project at the repository root
+```bash
+git worktree add ../my-game-feature feature-branch
+cd ../my-game-feature
+dotnet Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll install
+```
+
+### Unity project in a subdirectory (e.g. `src/MyUnityProject`)
+```bash
+git worktree add ../my-repo-feature feature-branch
+cd ../my-repo-feature
+dotnet src/MyUnityProject/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll install --project src/MyUnityProject
+```
+
+### Installed via OpenUPM (`Library/PackageCache`)
+If `com.pereviader.unityleanmcp` is installed from OpenUPM rather than embedded under `Packages/`, its `MCP~` folder lives inside `Library/PackageCache/com.pereviader.unityleanmcp@<version>/MCP~/`.
+- If you already seeded `Library/` into the new worktree, run `install` using that worktree's `Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll`.
+- Otherwise, open the worktree once in Unity (or run `install` pointing at your main checkout's `MCP~/UnityLeanMcp.Mcp.dll` as a temporary bootstrap and re-run from Unity after packages resolve).
+
+Each worktree receives its own `--project <worktreeProjectRoot>` binding and its own Antigravity server key (`unity-lean-mcp_<hash>`), so Antigravity and other clients spawn an isolated MCP server and Unity Editor per worktree without cross-talk.
+
+---
+
+## Configuration & CI / Headless Options
+
+Every MCP server launch requires an explicit Unity project root via `--project`/`-p` or `UNITY_LEAN_MCP_PROJECT_ROOT` (must contain both `Assets` and `ProjectSettings`). There is no parent-directory guessing or fallback to another running Editor.
+
+| Option / Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| **`--project`**, **`-p <path>`** | Required* | CLI option specifying the path to the Unity project root directory (also supports `--project=<path>` and `-p=<path>`). |
-| **`UNITY_LEAN_MCP_PROJECT_ROOT`** | Required* | Environment variable specifying the Unity project root directory. Precedence is `--project` > `UNITY_LEAN_MCP_PROJECT_ROOT`. |
-| **`UNITY_BATCHMODE`** | `false` | When set to `true`, `1`, or `yes`, auto-started Unity instances launch headlessly with `-batchmode -nographics` (ideal for headless CI/CD). Default auto-start is interactive GUI. |
-| **`UNITY_PATH`** (or `UNITY_EDITOR`) | Discovered | Path to a custom Unity Editor executable or its installation directory, overriding automatic Unity Hub and `PATH` detection. |
+| **`--project`**, **`-p <path>`** | Required* | Unity project root directory (also supports `--project=<path>` and `-p=<path>`). Takes precedence over `UNITY_LEAN_MCP_PROJECT_ROOT`. |
+| **`UNITY_LEAN_MCP_PROJECT_ROOT`** | Required* | Environment variable fallback for the Unity project root directory. |
+| **`UNITY_BATCHMODE`** | `false` | Set to `true`, `1`, or `yes` to auto-start Unity headlessly with `-batchmode -nographics` (ideal for CI/CD). Default auto-start is interactive GUI. |
+| **`UNITY_PATH`** (or `UNITY_EDITOR`) | Auto-discovered | Custom Unity Editor executable or installation directory, overriding Unity Hub and `PATH` discovery. |
 | **`UNITY_LEAN_MCP_POLL_INTERVAL_MS`** | `500` | Polling backoff cap in milliseconds for long-running Editor operations. |
 
-\*One of `--project`/`-p` or `UNITY_LEAN_MCP_PROJECT_ROOT` must be provided, and it must point to an existing Unity project directory containing both `Assets` and `ProjectSettings`. There is no automatic parent-directory discovery or fallback; if missing or invalid, the MCP server fails to start and reports the error on `stderr`.
-
-Example MCP client configuration with custom environment variables and CLI options:
+### Manual MCP Client Configuration Example
 
 ```json
 {
@@ -157,21 +192,16 @@ Example MCP client configuration with custom environment variables and CLI optio
 }
 ```
 
-### Release Versioning
-
-`.env.shared` is the single source of truth for the Unity package release version. To prepare a release, update only its `VERSION` value using the existing scheme: `major.minor.patch` for releases or `major.minor.patch-preview.N` for previews. Do not edit the `version` field in the package manifest separately.
-
-Run `bash ./build.sh` from the repository root. At build time, the version from `.env.shared` is placed on `package.json`.
-
 ---
 
-## Testing & MCP Inspection
+## Development, Testing & Release
 
-The MCP server communicates over standard input/output using JSON-RPC. To inspect, test, and interact with the tools interactively, you can use the official MCP Inspector:
-
-```bash
-npx @modelcontextprotocol/inspector dotnet src/UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll --project src/UnityLeanMcp.Unity3d
-```
+- **Architecture & contributor guides:** See [docs/README.md](docs/README.md).
+- **Interactive MCP inspection:**
+  ```bash
+  npx @modelcontextprotocol/inspector dotnet src/UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll --project src/UnityLeanMcp.Unity3d
+  ```
+- **Release versioning:** `.env.shared` is the single source of truth for the package version (`major.minor.patch` or `major.minor.patch-preview.N`). Update only `.env.shared` and run `bash ./build.sh` from the repository root to build `MCP~` and stamp `package.json`.
 
 ---
 

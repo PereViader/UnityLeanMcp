@@ -171,28 +171,6 @@ namespace UnityLeanMcpTests
             }
         }
 
-        [TestCase("{\"keep\":\"untouched\"}")]
-        [TestCase("{\"keep\":\"untouched\",\"mcpServers\":{\"unity-lean-mcp\":{\"command\":\"old } quoted brace\"},\"other\":{\"command\":\"preserved\"}}}")]
-        public void InstallerPreservesOtherSettingsAndReplacesOnlyItsServer(string existing)
-        {
-            string root = Path.Combine(Path.GetTempPath(), "installer-regression-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(root);
-            try
-            {
-                string path = Path.Combine(root, "mcp.json");
-                File.WriteAllText(path, existing);
-                McpConfigurationWriter.UpdateOrWriteMcpConfig(path, root, root, "mcpServers", root);
-                string actual = File.ReadAllText(path);
-                var parsed = JsonUtility.FromJson<InstallerDocument>(actual);
-                Assert.That(parsed.keep, Is.EqualTo("untouched"));
-                Assert.That(actual, Does.Contain("unity-lean-mcp"));
-                Assert.That(actual, Does.Not.Contain("old } quoted brace"));
-                if (existing.Contains("preserved"))
-                    Assert.That(parsed.mcpServers.other.command, Is.EqualTo("preserved"));
-            }
-            finally { Directory.Delete(root, true); }
-        }
-
         [Test]
         public void RecreatedTestCallbacksRecoverFailuresFromFinalTree()
         {
@@ -385,10 +363,6 @@ namespace UnityLeanMcpTests
                 Assert.That(result.payload, Is.EqualTo("456"));
             }
         }
-
-        [Serializable] public class InstallerDocument { public string keep; public InstallerServers mcpServers; }
-        [Serializable] public class InstallerServers { public InstallerServer other; }
-        [Serializable] public class InstallerServer { public string command; }
 
         private sealed class ResultNode : ITestResultAdaptor
         {

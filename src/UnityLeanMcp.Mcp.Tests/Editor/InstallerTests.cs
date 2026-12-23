@@ -1,9 +1,12 @@
-using static UnityLeanMcp.McpConfigurationWriter;
+using static UnityLeanMcp.Mcp.Installer.McpConfigurationWriter;
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using UnityLeanMcp.Mcp.Installer;
 using Xunit;
 
 namespace UnityLeanMcp.Mcp.Tests;
@@ -672,27 +675,267 @@ public class InstallerTests
     }
 
     [Fact]
-    public void TrackedMcpConfig_Antigravity_UsesPluginRootVariableAndMcpDll()
+    public void McpInstaller_Install_GeneratesHashedAntigravityPluginAndAllClientConfigs()
     {
-        string repositoryRoot = FindRepositoryRoot(AppContext.BaseDirectory);
-        string configPath = Path.Combine(repositoryRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json");
+        string tempBase = Path.Combine(Path.GetTempPath(), "mcp_install_all_" + Guid.NewGuid().ToString("N"));
+        string workspaceRoot = Path.Combine(tempBase, "repo");
+        string projectRoot = Path.Combine(workspaceRoot, "src", "UnityLeanMcp.Unity3d");
+        string mcpDirectory = Path.Combine(projectRoot, "Packages", "com.pereviader.unityleanmcp", "MCP~");
+        Directory.CreateDirectory(Path.Combine(projectRoot, "Assets"));
+        Directory.CreateDirectory(Path.Combine(projectRoot, "ProjectSettings"));
+        Directory.CreateDirectory(mcpDirectory);
+        try
+        {
+            McpInstallResult result = McpInstaller.Install(workspaceRoot, projectRoot, mcpDirectory);
 
-        Assert.True(File.Exists(configPath), $"Expected tracked MCP config at {configPath}");
+            string expectedHash = McpConfigurationPaths.GetAntigravityServerKey(projectRoot);
+            Assert.Equal(expectedHash, result.AntigravityServerKey);
+            Assert.Matches("^[0-9a-f]{8}$", expectedHash);
 
-        using var document = JsonDocument.Parse(File.ReadAllText(configPath));
-        JsonElement server = document.RootElement
-            .GetProperty("mcpServers")
-            .GetProperty("unity-lean-mcp");
+            string pluginJsonPath = Path.Combine(workspaceRoot, ".agents", "plugins", "unity-lean-mcp", "plugin.json");
+            Assert.True(File.Exists(pluginJsonPath));
+            using (var pluginDoc = JsonDocument.Parse(File.ReadAllText(pluginJsonPath)))
+            {
+                Assert.Equal("unity-lean-mcp", pluginDoc.RootElement.GetProperty("name").GetString());
+            }
 
-        Assert.Equal("dotnet", server.GetProperty("command").GetString());
-        string[] args = server.GetProperty("args").EnumerateArray().Select(value => value.GetString()!).ToArray();
-        Assert.Equal(3, args.Length);
-        Assert.StartsWith("${PLUGIN_ROOT}/../../../", args[0]);
-        Assert.EndsWith("/MCP~/UnityLeanMcp.Mcp.dll", args[0]);
-        Assert.Equal("--project", args[1]);
-        Assert.Equal("${PLUGIN_ROOT}/../../../src/UnityLeanMcp.Unity3d", args[2]);
-        Assert.False(server.TryGetProperty("cwd", out _));
-        Assert.DoesNotContain("C:/Users/perev/", File.ReadAllText(configPath), StringComparison.OrdinalIgnoreCase);
+            string agyConfigPath = Path.Combine(workspaceRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json");
+            Assert.True(File.Exists(agyConfigPath));
+            using (var agyDoc = JsonDocument.Parse(File.ReadAllText(agyConfigPath)))
+            {
+                JsonElement servers = agyDoc.RootElement.GetProperty("mcpServers");
+                Assert.False(servers.TryGetProperty("unity-lean-mcp", out _));
+                JsonElement server = servers.GetProperty(expectedHash);
+                Assert.Equal("dotnet", server.GetProperty("command").GetString());
+                string[] args = server.GetProperty("args").EnumerateArray().Select(v => v.GetString()!).ToArray();
+                Assert.Equal(
+                    new[]
+                    {
+                        "${PLUGIN_ROOT}/../../../src/UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll",
+                        "--project",
+                        "${PLUGIN_ROOT}/../../../src/UnityLeanMcp.Unity3d"
+                    },
+                    args);
+                Assert.False(server.TryGetProperty("cwd", out _));
+            }
+
+            Assert.True(File.Exists(Path.Combine(workspaceRoot, ".vscode", "mcp.json")));
+            Assert.True(File.Exists(Path.Combine(workspaceRoot, ".cursor", "mcp.json")));
+            Assert.True(File.Exists(Path.Combine(workspaceRoot, ".mcp.json")));
+            Assert.True(File.Exists(Path.Combine(workspaceRoot, ".codex", "config.toml")));
+            Assert.Equal(5, result.InstalledConfigPaths.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempBase)) Directory.Delete(tempBase, true);
+        }
+    }
+
+    [Fact]
+    public void McpConfigurationPaths_GetAntigravityServerKey_DistinguishesProjectsAndWorktrees()
+    {
+        string tempBase = Path.Combine(Path.GetTempPath(), "mcp_hash_wt_" + Guid.NewGuid().ToString("N"));
+        string worktreeA = Path.Combine(tempBase, "repo-main", "src", "UnityLeanMcp.Unity3d");
+        string worktreeB = Path.Combine(tempBase, "repo-feature", "src", "UnityLeanMcp.Unity3d");
+        Directory.CreateDirectory(worktreeA);
+        Directory.CreateDirectory(worktreeB);
+        try
+        {
+            string keyA = McpConfigurationPaths.GetAntigravityServerKey(worktreeA);
+            string keyB = McpConfigurationPaths.GetAntigravityServerKey(worktreeB);
+
+            Assert.Matches("^[0-9a-f]{8}$", keyA);
+            Assert.Matches("^[0-9a-f]{8}$", keyB);
+            Assert.NotEqual(keyA, keyB);
+        }
+        finally
+        {
+            if (Directory.Exists(tempBase)) Directory.Delete(tempBase, true);
+        }
+    }
+
+    [Fact]
+    public void McpConfigurationPaths_GetAntigravityServerKey_IsDeterministicAcrossEquivalentSpellings()
+    {
+        string tempBase = Path.Combine(Path.GetTempPath(), "mcp_hash_norm_" + Guid.NewGuid().ToString("N"));
+        string projectRoot = Path.Combine(tempBase, "MyUnityProject");
+        Directory.CreateDirectory(projectRoot);
+        try
+        {
+            string keyBase = McpConfigurationPaths.GetAntigravityServerKey(projectRoot);
+            string keyTrailingSlash = McpConfigurationPaths.GetAntigravityServerKey(projectRoot + Path.DirectorySeparatorChar);
+            string keyForwardSlashes = McpConfigurationPaths.GetAntigravityServerKey(projectRoot.Replace('\\', '/') + "/");
+
+            Assert.Equal(keyBase, keyTrailingSlash);
+            Assert.Equal(keyBase, keyForwardSlashes);
+
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                Assert.Equal(keyBase, McpConfigurationPaths.GetAntigravityServerKey(projectRoot.ToLowerInvariant()));
+                Assert.Equal(keyBase, McpConfigurationPaths.GetAntigravityServerKey(projectRoot.ToUpperInvariant()));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempBase)) Directory.Delete(tempBase, true);
+        }
+    }
+
+    [Fact]
+    public void UpdateOrWriteMcpConfig_Antigravity_RemovesLegacyUnityLeanMcpKeyPreservingOthers()
+    {
+        string tempBase = Path.Combine(Path.GetTempPath(), "mcp_agy_upgrade_" + Guid.NewGuid().ToString("N"));
+        string workspaceRoot = Path.Combine(tempBase, "repo");
+        string projectRoot = Path.Combine(workspaceRoot, "UnityProject");
+        string mcpDirectory = Path.Combine(projectRoot, "Packages", "com.example.mcp", "MCP~");
+        string configPath = Path.Combine(workspaceRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        Directory.CreateDirectory(mcpDirectory);
+        try
+        {
+            File.WriteAllText(
+                configPath,
+                "{\n  \"mcpServers\": {\n    \"unity-lean-mcp\": { \"command\": \"old\" },\n    \"custom\": { \"command\": \"keep\" }\n  }\n}");
+
+            UpdateOrWriteMcpConfig(configPath, mcpDirectory, projectRoot, "mcpServers", workspaceRoot);
+
+            string expectedHash = McpConfigurationPaths.GetAntigravityServerKey(projectRoot);
+            using var doc = JsonDocument.Parse(File.ReadAllText(configPath));
+            JsonElement servers = doc.RootElement.GetProperty("mcpServers");
+            Assert.False(servers.TryGetProperty("unity-lean-mcp", out _));
+            Assert.True(servers.TryGetProperty("custom", out _));
+            Assert.True(servers.TryGetProperty(expectedHash, out _));
+        }
+        finally
+        {
+            if (Directory.Exists(tempBase)) Directory.Delete(tempBase, true);
+        }
+    }
+
+    [Fact]
+    public void Program_TryResolveInstallPaths_DefaultsWorkspaceToCwdAndProjectToWorkspace()
+    {
+        string unityProject = CreateTempUnityProject();
+        try
+        {
+            bool ok = Program.TryResolveInstallPaths(
+                Array.Empty<string>(),
+                unityProject,
+                out string? workspaceRoot,
+                out string? projectRoot,
+                out string? error);
+
+            Assert.True(ok, error);
+            Assert.Equal(Path.GetFullPath(unityProject), workspaceRoot);
+            Assert.Equal(Path.GetFullPath(unityProject), projectRoot);
+            Assert.Null(error);
+        }
+        finally
+        {
+            if (Directory.Exists(unityProject)) Directory.Delete(unityProject, true);
+        }
+    }
+
+    [Fact]
+    public void Program_TryResolveInstallPaths_WhenExplicitWorkspaceAndNestedProject_ResolvesBoth()
+    {
+        string tempBase = Path.Combine(Path.GetTempPath(), "mcp_resolve_nested_" + Guid.NewGuid().ToString("N"));
+        string nestedProject = Path.Combine(tempBase, "src", "UnityGame");
+        Directory.CreateDirectory(Path.Combine(nestedProject, "Assets"));
+        Directory.CreateDirectory(Path.Combine(nestedProject, "ProjectSettings"));
+        try
+        {
+            bool ok = Program.TryResolveInstallPaths(
+                new[] { "--workspace", tempBase, "--project", nestedProject },
+                Path.GetTempPath(),
+                out string? workspaceRoot,
+                out string? projectRoot,
+                out string? error);
+
+            Assert.True(ok, error);
+            Assert.Equal(Path.GetFullPath(tempBase), workspaceRoot);
+            Assert.Equal(Path.GetFullPath(nestedProject), projectRoot);
+            Assert.Null(error);
+        }
+        finally
+        {
+            if (Directory.Exists(tempBase)) Directory.Delete(tempBase, true);
+        }
+    }
+
+    [Fact]
+    public void Program_TryResolveInstallPaths_WhenWorkspaceIsNotUnityProjectAndNoProjectFlag_ReturnsHintedError()
+    {
+        string nonUnityDir = Path.Combine(Path.GetTempPath(), "mcp_non_unity_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(nonUnityDir);
+        try
+        {
+            bool ok = Program.TryResolveInstallPaths(
+                Array.Empty<string>(),
+                nonUnityDir,
+                out string? workspaceRoot,
+                out string? projectRoot,
+                out string? error);
+
+            Assert.False(ok);
+            Assert.Null(workspaceRoot);
+            Assert.Null(projectRoot);
+            Assert.Contains("--project", error);
+        }
+        finally
+        {
+            if (Directory.Exists(nonUnityDir)) Directory.Delete(nonUnityDir, true);
+        }
+    }
+
+    [Fact]
+    public void CliInstall_Subprocess_InstallsConfigsUsingDefaultsAndFailsOnInvalidArgs()
+    {
+        string mcpDll = Path.Combine(AppContext.BaseDirectory, "UnityLeanMcp.Mcp.dll");
+        Assert.True(File.Exists(mcpDll), $"Expected MCP host DLL at {mcpDll}");
+
+        string unityProject = CreateTempUnityProject();
+        try
+        {
+            var (exitCode, stdout, stderr) = RunMcpHostCli(mcpDll, "install", unityProject);
+            Assert.Equal(0, exitCode);
+            Assert.Contains(".agents/plugins/unity-lean-mcp/mcp_config.json", stdout);
+            Assert.True(string.IsNullOrWhiteSpace(stderr), stderr);
+
+            string agyConfigPath = Path.Combine(unityProject, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json");
+            Assert.True(File.Exists(agyConfigPath));
+            string expectedHash = McpConfigurationPaths.GetAntigravityServerKey(unityProject);
+            using var doc = JsonDocument.Parse(File.ReadAllText(agyConfigPath));
+            Assert.True(doc.RootElement.GetProperty("mcpServers").TryGetProperty(expectedHash, out _));
+
+            var (failCode, _, failErr) = RunMcpHostCli(mcpDll, "install --unknown-flag", unityProject);
+            Assert.NotEqual(0, failCode);
+            Assert.Contains("Unknown option", failErr);
+        }
+        finally
+        {
+            if (Directory.Exists(unityProject)) Directory.Delete(unityProject, true);
+        }
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) RunMcpHostCli(string mcpDll, string subArgs, string workingDirectory)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = "dotnet",
+            Arguments = $"\"{mcpDll}\" {subArgs}",
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        using var process = Process.Start(psi)!;
+        string stdout = process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, stdout, stderr);
     }
 
     [Fact]
@@ -716,7 +959,7 @@ public class InstallerTests
 
             Assert.Equal("dotnet", server.GetProperty("command").GetString());
             string[] args = server.GetProperty("args").EnumerateArray().Select(value => value.GetString()!).ToArray();
-            string expectedProject = UnityLeanMcp.McpConfigurationPaths.FormatProjectRootPath(projectRoot);
+            string expectedProject = McpConfigurationPaths.FormatProjectRootPath(projectRoot);
             Assert.Equal(new[] { "UnityLeanMcp.Mcp.dll", "--project", expectedProject }, args);
             Assert.True(server.TryGetProperty("cwd", out JsonElement cwdElement));
             string cwd = cwdElement.GetString()!;
@@ -745,7 +988,7 @@ public class InstallerTests
             AppendCodexMcpConfig(configPath, mcpDirectory, projectRoot);
 
             string content = File.ReadAllText(configPath);
-            string expectedProject = UnityLeanMcp.McpConfigurationPaths.FormatProjectRootPath(projectRoot);
+            string expectedProject = McpConfigurationPaths.FormatProjectRootPath(projectRoot);
             string expectedCwd = mcpDirectory.Replace('\\', '/').TrimEnd('/') + "/";
             Assert.Contains("[mcp_servers.unity-lean-mcp]", content);
             Assert.Contains("command = \"dotnet\"", content);
@@ -762,39 +1005,39 @@ public class InstallerTests
     [Fact]
     public void McpConfigurationPaths_TryGetWorkspaceRootVariable_IdentifiesSupportedClients()
     {
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRootVariable(".vscode/mcp.json", out string vsVar));
+        Assert.True(McpConfigurationPaths.TryGetWorkspaceRootVariable(".vscode/mcp.json", out string? vsVar));
         Assert.Equal("${workspaceFolder}", vsVar);
 
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRootVariable("C:/repo/.vscode/mcp.json", out string vsVarAbs));
+        Assert.True(McpConfigurationPaths.TryGetWorkspaceRootVariable("C:/repo/.vscode/mcp.json", out string? vsVarAbs));
         Assert.Equal("${workspaceFolder}", vsVarAbs);
 
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRootVariable(".mcp.json", out string claudeVar));
+        Assert.True(McpConfigurationPaths.TryGetWorkspaceRootVariable(".mcp.json", out string? claudeVar));
         Assert.Equal("${CLAUDE_PROJECT_DIR:-.}", claudeVar);
 
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRootVariable("C:/repo/.mcp.json", out string claudeVarAbs));
+        Assert.True(McpConfigurationPaths.TryGetWorkspaceRootVariable("C:/repo/.mcp.json", out string? claudeVarAbs));
         Assert.Equal("${CLAUDE_PROJECT_DIR:-.}", claudeVarAbs);
 
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRootVariable(".agents/plugins/unity-lean-mcp/mcp_config.json", out string agyVar));
+        Assert.True(McpConfigurationPaths.TryGetWorkspaceRootVariable(".agents/plugins/unity-lean-mcp/mcp_config.json", out string? agyVar));
         Assert.Equal("${PLUGIN_ROOT}/../../..", agyVar);
 
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRootVariable("C:/repo/.agents/plugins/unity-lean-mcp/mcp_config.json", out string agyVarAbs));
+        Assert.True(McpConfigurationPaths.TryGetWorkspaceRootVariable("C:/repo/.agents/plugins/unity-lean-mcp/mcp_config.json", out string? agyVarAbs));
         Assert.Equal("${PLUGIN_ROOT}/../../..", agyVarAbs);
 
-        Assert.False(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRootVariable(".cursor/mcp.json", out _));
-        Assert.False(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRootVariable(".codex/config.toml", out _));
+        Assert.False(McpConfigurationPaths.TryGetWorkspaceRootVariable(".cursor/mcp.json", out _));
+        Assert.False(McpConfigurationPaths.TryGetWorkspaceRootVariable(".codex/config.toml", out _));
     }
 
     [Fact]
     public void McpConfigurationPaths_UsesDllPathArgument_IdentifiesClaudeAndAntigravity()
     {
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.UsesDllPathArgument(".mcp.json"));
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.UsesDllPathArgument("C:/repo/.mcp.json"));
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.UsesDllPathArgument(".agents/plugins/unity-lean-mcp/mcp_config.json"));
-        Assert.True(UnityLeanMcp.McpConfigurationPaths.UsesDllPathArgument("C:\\repo\\.agents\\plugins\\unity-lean-mcp\\mcp_config.json"));
+        Assert.True(McpConfigurationPaths.UsesDllPathArgument(".mcp.json"));
+        Assert.True(McpConfigurationPaths.UsesDllPathArgument("C:/repo/.mcp.json"));
+        Assert.True(McpConfigurationPaths.UsesDllPathArgument(".agents/plugins/unity-lean-mcp/mcp_config.json"));
+        Assert.True(McpConfigurationPaths.UsesDllPathArgument("C:\\repo\\.agents\\plugins\\unity-lean-mcp\\mcp_config.json"));
 
-        Assert.False(UnityLeanMcp.McpConfigurationPaths.UsesDllPathArgument(".vscode/mcp.json"));
-        Assert.False(UnityLeanMcp.McpConfigurationPaths.UsesDllPathArgument(".cursor/mcp.json"));
-        Assert.False(UnityLeanMcp.McpConfigurationPaths.UsesDllPathArgument(".codex/config.toml"));
+        Assert.False(McpConfigurationPaths.UsesDllPathArgument(".vscode/mcp.json"));
+        Assert.False(McpConfigurationPaths.UsesDllPathArgument(".cursor/mcp.json"));
+        Assert.False(McpConfigurationPaths.UsesDllPathArgument(".codex/config.toml"));
     }
 
     [Fact]
@@ -805,31 +1048,31 @@ public class InstallerTests
 
         try
         {
-            bool vsSuccess = UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+            bool vsSuccess = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
                 repositoryRoot,
                 mcpDirectory,
                 Path.Combine(repositoryRoot, ".vscode", "mcp.json"),
-                out string vsPath);
+                out string? vsPath);
             Assert.True(vsSuccess);
             Assert.Equal("${workspaceFolder}/src/UnityProject/Packages/com.example.mcp/MCP~/", vsPath);
 
-            bool claudeSuccess = UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+            bool claudeSuccess = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
                 repositoryRoot,
                 mcpDirectory,
                 Path.Combine(repositoryRoot, ".mcp.json"),
-                out string claudePath);
+                out string? claudePath);
             Assert.True(claudeSuccess);
             Assert.Equal("${CLAUDE_PROJECT_DIR:-.}/src/UnityProject/Packages/com.example.mcp/MCP~/", claudePath);
 
-            bool agySuccess = UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+            bool agySuccess = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
                 repositoryRoot,
                 mcpDirectory,
                 Path.Combine(repositoryRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json"),
-                out string agyPath);
+                out string? agyPath);
             Assert.True(agySuccess);
             Assert.Equal("${PLUGIN_ROOT}/../../../src/UnityProject/Packages/com.example.mcp/MCP~/", agyPath);
 
-            bool cursorSuccess = UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+            bool cursorSuccess = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
                 repositoryRoot,
                 mcpDirectory,
                 Path.Combine(repositoryRoot, ".cursor", "mcp.json"),
@@ -861,10 +1104,14 @@ public class InstallerTests
         {
             UpdateOrWriteMcpConfig(configPath, mcpDirectory, projectRoot, "mcpServers", repositoryRoot);
 
+            string expectedServerKey = McpConfigurationPaths.IsAntigravityConfigPath(configPath)
+                ? McpConfigurationPaths.GetAntigravityServerKey(projectRoot)
+                : McpConfigurationPaths.DefaultServerKey;
+
             using var document = JsonDocument.Parse(File.ReadAllText(configPath));
             JsonElement server = document.RootElement
                 .GetProperty("mcpServers")
-                .GetProperty("unity-lean-mcp");
+                .GetProperty(expectedServerKey);
 
             Assert.Equal("dotnet", server.GetProperty("command").GetString());
             string[] args = server.GetProperty("args").EnumerateArray().Select(value => value.GetString()!).ToArray();
@@ -895,10 +1142,14 @@ public class InstallerTests
         {
             UpdateOrWriteMcpConfig(configPath, externalMcpDir, projectRoot, "mcpServers", repositoryRoot);
 
+            string expectedServerKey = McpConfigurationPaths.IsAntigravityConfigPath(configPath)
+                ? McpConfigurationPaths.GetAntigravityServerKey(projectRoot)
+                : McpConfigurationPaths.DefaultServerKey;
+
             using var document = JsonDocument.Parse(File.ReadAllText(configPath));
             JsonElement server = document.RootElement
                 .GetProperty("mcpServers")
-                .GetProperty("unity-lean-mcp");
+                .GetProperty(expectedServerKey);
 
             Assert.Equal("dotnet", server.GetProperty("command").GetString());
             string[] args = server.GetProperty("args").EnumerateArray().Select(value => value.GetString()!).ToArray();
@@ -921,22 +1172,22 @@ public class InstallerTests
 
         try
         {
-            Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
-                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".vscode", "mcp.json"), out string vsSub));
+            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
+                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".vscode", "mcp.json"), out string? vsSub));
             Assert.Equal("${workspaceFolder}/src/UnityProject", vsSub);
 
-            Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
-                repositoryRoot, repositoryRoot, Path.Combine(repositoryRoot, ".mcp.json"), out string claudeRoot));
+            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
+                repositoryRoot, repositoryRoot, Path.Combine(repositoryRoot, ".mcp.json"), out string? claudeRoot));
             Assert.Equal("${CLAUDE_PROJECT_DIR:-.}", claudeRoot);
 
-            Assert.True(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
-                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json"), out string agySub));
+            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
+                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json"), out string? agySub));
             Assert.Equal("${PLUGIN_ROOT}/../../../src/UnityProject", agySub);
 
-            Assert.False(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
+            Assert.False(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
                 repositoryRoot, externalProject, Path.Combine(repositoryRoot, ".vscode", "mcp.json"), out _));
 
-            Assert.False(UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
+            Assert.False(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
                 repositoryRoot, subProject, Path.Combine(repositoryRoot, ".cursor", "mcp.json"), out _));
         }
         finally
@@ -948,11 +1199,11 @@ public class InstallerTests
     [Fact]
     public void McpConfigurationPaths_FormatProjectRootPath_NormalizesSlashesAndPreservesRoots()
     {
-        Assert.Equal("C:/Projects/MyGame", UnityLeanMcp.McpConfigurationPaths.FormatProjectRootPath(@"C:\Projects\MyGame\"));
-        Assert.Equal("C:/", UnityLeanMcp.McpConfigurationPaths.FormatProjectRootPath(@"C:\"));
-        Assert.Equal("/", UnityLeanMcp.McpConfigurationPaths.FormatProjectRootPath("///"));
-        Assert.Equal("/tmp/game", UnityLeanMcp.McpConfigurationPaths.FormatProjectRootPath("/tmp/game///"));
-        Assert.Equal(string.Empty, UnityLeanMcp.McpConfigurationPaths.FormatProjectRootPath("   "));
+        Assert.Equal("C:/Projects/MyGame", McpConfigurationPaths.FormatProjectRootPath(@"C:\Projects\MyGame\"));
+        Assert.Equal("C:/", McpConfigurationPaths.FormatProjectRootPath(@"C:\"));
+        Assert.Equal("/", McpConfigurationPaths.FormatProjectRootPath("///"));
+        Assert.Equal("/tmp/game", McpConfigurationPaths.FormatProjectRootPath("/tmp/game///"));
+        Assert.Equal(string.Empty, McpConfigurationPaths.FormatProjectRootPath("   "));
     }
 
     [Fact]
@@ -1085,7 +1336,7 @@ public class InstallerTests
         string repositoryRoot = Path.Combine(Path.GetTempPath(), "mcp_paths_" + Guid.NewGuid().ToString("N"));
         string externalPackage = Path.Combine(Path.GetTempPath(), "mcp_package_" + Guid.NewGuid().ToString("N"), "MCP~") + "/";
 
-        bool success = UnityLeanMcp.McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+        bool success = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
             repositoryRoot,
             externalPackage,
             Path.Combine(repositoryRoot, ".vscode", "mcp.json"),
@@ -1100,10 +1351,10 @@ public class InstallerTests
         string repositoryRoot = Path.Combine(Path.GetTempPath(), "mcp_paths_" + Guid.NewGuid().ToString("N"));
         string targetPath = Path.Combine(repositoryRoot, "src", "UnityProject", "Packages", "com.example.mcp", "MCP~", "UnityLeanMcp.Mcp.dll");
 
-        bool success = UnityLeanMcp.McpConfigurationPaths.TryGetRepositoryRelativePath(
+        bool success = McpConfigurationPaths.TryGetRepositoryRelativePath(
             repositoryRoot,
             targetPath,
-            out string relativePath);
+            out string? relativePath);
 
         Assert.True(success);
         Assert.Equal("src/UnityProject/Packages/com.example.mcp/MCP~/UnityLeanMcp.Mcp.dll", relativePath);
@@ -1114,10 +1365,10 @@ public class InstallerTests
     {
         string repositoryRoot = Path.Combine(Path.GetTempPath(), "mcp_paths_" + Guid.NewGuid().ToString("N"));
 
-        bool success = UnityLeanMcp.McpConfigurationPaths.TryGetRepositoryRelativePath(
+        bool success = McpConfigurationPaths.TryGetRepositoryRelativePath(
             repositoryRoot,
             repositoryRoot,
-            out string relativePath);
+            out string? relativePath);
 
         Assert.True(success);
         Assert.Equal(".", relativePath);
@@ -1129,7 +1380,7 @@ public class InstallerTests
         string repositoryRoot = Path.Combine(Path.GetTempPath(), "mcp_paths_" + Guid.NewGuid().ToString("N"));
         string externalPackage = Path.Combine(Path.GetTempPath(), "mcp_package_" + Guid.NewGuid().ToString("N"), "MCP~");
 
-        bool success = UnityLeanMcp.McpConfigurationPaths.TryGetRepositoryRelativePath(
+        bool success = McpConfigurationPaths.TryGetRepositoryRelativePath(
             repositoryRoot,
             externalPackage,
             out _);
@@ -1143,13 +1394,13 @@ public class InstallerTests
         string repositoryRoot = Path.Combine(Path.GetTempPath(), "mcp#paths_%20_" + Guid.NewGuid().ToString("N"));
         string targetPath = Path.Combine(repositoryRoot, "C#Projects", "My%20App", "config#1.json");
 
-        string makeRelative = UnityLeanMcp.McpConfigurationPaths.MakeRelativePath(repositoryRoot, targetPath);
+        string makeRelative = McpConfigurationPaths.MakeRelativePath(repositoryRoot, targetPath);
         Assert.Equal("C#Projects/My%20App/config#1.json", makeRelative);
 
-        bool relativeSuccess = UnityLeanMcp.McpConfigurationPaths.TryGetRepositoryRelativePath(
+        bool relativeSuccess = McpConfigurationPaths.TryGetRepositoryRelativePath(
             repositoryRoot,
             targetPath,
-            out string relativePath);
+            out string? relativePath);
         Assert.True(relativeSuccess);
         Assert.Equal("C#Projects/My%20App/config#1.json", relativePath);
     }
@@ -1163,10 +1414,10 @@ public class InstallerTests
         string repoLower = Path.Combine(baseTemp, unique, "reporoot");
         string targetPath = Path.Combine(repoLower, "SubFolder", "file.json");
 
-        bool success = UnityLeanMcp.McpConfigurationPaths.TryGetRepositoryRelativePath(
+        bool success = McpConfigurationPaths.TryGetRepositoryRelativePath(
             repoUpper,
             targetPath,
-            out string relativePath);
+            out string? relativePath);
 
         bool isCaseInsensitiveOs = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
 
@@ -1174,12 +1425,12 @@ public class InstallerTests
         {
             Assert.True(success);
             Assert.Equal("SubFolder/file.json", relativePath);
-            Assert.Equal("SubFolder/file.json", UnityLeanMcp.McpConfigurationPaths.MakeRelativePath(repoUpper, targetPath));
+            Assert.Equal("SubFolder/file.json", McpConfigurationPaths.MakeRelativePath(repoUpper, targetPath));
         }
         else
         {
             Assert.False(success);
-            Assert.Equal("../reporoot/SubFolder/file.json", UnityLeanMcp.McpConfigurationPaths.MakeRelativePath(repoUpper, targetPath));
+            Assert.Equal("../reporoot/SubFolder/file.json", McpConfigurationPaths.MakeRelativePath(repoUpper, targetPath));
         }
     }
 
@@ -1196,7 +1447,7 @@ public class InstallerTests
         OSPlatform platform,
         StringComparison expected)
     {
-        StringComparison actual = UnityLeanMcp.McpConfigurationPaths.GetPathComparison(
+        StringComparison actual = McpConfigurationPaths.GetPathComparison(
             candidate => candidate == platform);
 
         Assert.Equal(expected, actual);
@@ -1209,7 +1460,7 @@ public class InstallerTests
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
 
-        Assert.Equal(expected, UnityLeanMcp.McpConfigurationPaths.GetPathComparison());
+        Assert.Equal(expected, McpConfigurationPaths.GetPathComparison());
     }
 
     [Fact]
@@ -1219,8 +1470,8 @@ public class InstallerTests
         string repo = Path.Combine(baseTemp, "repo");
         string sibling = Path.Combine(baseTemp, "repo2", "file.txt");
 
-        Assert.Equal("../repo2/file.txt", UnityLeanMcp.McpConfigurationPaths.MakeRelativePath(repo, sibling));
-        Assert.False(UnityLeanMcp.McpConfigurationPaths.TryGetRepositoryRelativePath(repo, sibling, out _));
+        Assert.Equal("../repo2/file.txt", McpConfigurationPaths.MakeRelativePath(repo, sibling));
+        Assert.False(McpConfigurationPaths.TryGetRepositoryRelativePath(repo, sibling, out _));
     }
 
     [Fact]
@@ -1234,8 +1485,8 @@ public class InstallerTests
         string fromPath = @"C:\Repo\Project";
         string toPath = @"D:\Other\file.txt";
 
-        Assert.Equal("D:/Other/file.txt", UnityLeanMcp.McpConfigurationPaths.MakeRelativePath(fromPath, toPath));
-        Assert.False(UnityLeanMcp.McpConfigurationPaths.TryGetRepositoryRelativePath(fromPath, toPath, out _));
+        Assert.Equal("D:/Other/file.txt", McpConfigurationPaths.MakeRelativePath(fromPath, toPath));
+        Assert.False(McpConfigurationPaths.TryGetRepositoryRelativePath(fromPath, toPath, out _));
     }
 
     [Fact]
@@ -1246,7 +1497,7 @@ public class InstallerTests
         Directory.CreateDirectory(mcpDir);
         try
         {
-            string resolved = UnityLeanMcp.McpConfigurationPaths.FindMcpDirectory(tempPackage);
+            string? resolved = McpConfigurationPaths.FindMcpDirectory(tempPackage);
             Assert.Equal(mcpDir.Replace('\\', '/') + "/", resolved);
         }
         finally
@@ -1263,12 +1514,12 @@ public class InstallerTests
         Directory.CreateDirectory(mcpLowerDir);
         try
         {
-            string resolved = UnityLeanMcp.McpConfigurationPaths.FindMcpDirectory(tempPackage);
+            string? resolved = McpConfigurationPaths.FindMcpDirectory(tempPackage);
             // On a case-insensitive filesystem the preferred uppercase candidate
             // resolves to this same directory. Detect filesystem behavior, not OS name.
             string candidate = Directory.Exists(Path.Combine(tempPackage, "MCP~"))
                 ? Path.Combine(tempPackage, "MCP~") : mcpLowerDir;
-            string expected = UnityLeanMcp.McpConfigurationPaths.NormalizeDirectoryPath(candidate);
+            string expected = McpConfigurationPaths.NormalizeDirectoryPath(candidate);
             Assert.Equal(expected, resolved);
         }
         finally
@@ -1283,14 +1534,14 @@ public class InstallerTests
         string tempPackage = Path.Combine(Path.GetTempPath(), "test_pkg_" + Guid.NewGuid().ToString("N"));
         string expected = Path.Combine(tempPackage, "MCP~").Replace('\\', '/') + "/";
 
-        string resolved = UnityLeanMcp.McpConfigurationPaths.FindMcpDirectory(tempPackage);
+        string? resolved = McpConfigurationPaths.FindMcpDirectory(tempPackage);
         Assert.Equal(expected, resolved);
     }
 
     [Fact]
     public void FindMcpDirectory_WhenNullOrEmpty_ReturnsNull()
     {
-        Assert.Null(UnityLeanMcp.McpConfigurationPaths.FindMcpDirectory(null!));
-        Assert.Null(UnityLeanMcp.McpConfigurationPaths.FindMcpDirectory("   "));
+        Assert.Null(McpConfigurationPaths.FindMcpDirectory(null!));
+        Assert.Null(McpConfigurationPaths.FindMcpDirectory("   "));
     }
 }

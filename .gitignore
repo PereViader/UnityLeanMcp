@@ -115,7 +115,8 @@ ServerData/
 # Auto-generated cache in Assets folder
 [Aa]ssets/[Ss]ceneDependencyCache*
 
-# Non-portable MCP configuration files (contain user/machine-specific absolute paths)
+# Non-portable MCP configuration files (contain user/machine-specific absolute paths or checkout-specific keys)
+.agents/plugins/unity-lean-mcp/
 .agents/teamwork/
 .cursor/mcp.json
 .codex/
