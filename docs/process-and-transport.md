@@ -37,7 +37,7 @@ Renaming a loaded DLL before publishing can work on Windows when its open handle
 
 A Unity lockfile can be empty, stale, or unattributable. A detected held project lock blocks startup but cannot identify a process to kill. On Linux, `fcntl` record locks and `flock` locks are distinct; a successful .NET exclusive-open probe does not necessarily prove Unity's lock is absent. Never delete Unity's lockfile based on that probe.
 
-An MCP startup claim must retain the same inode for its whole lifetime. Unlinking an open lock on POSIX allows another caller to create and lock a different inode while the original caller still holds its lock.
+An MCP startup claim must retain the same inode for its whole lifetime. Unlinking an open lock on POSIX allows another caller to create and lock a different inode while the original caller still holds its lock. Acquiring that startup lock retries only OS lock-contention `IOException` error codes (`ERROR_SHARING_VIOLATION`/`ERROR_LOCK_VIOLATION` on Windows; `EAGAIN`/`EWOULDBLOCK` errno `11` on Linux and `35` on macOS) and fails fast on `UnauthorizedAccessException` and other I/O errors (unlike `FileIoRetryHelper.IsFileLocked`, which conservatively treats `UnauthorizedAccessException` as locked to avoid deleting Unity's lockfile).
 
 ### Path identity
 
