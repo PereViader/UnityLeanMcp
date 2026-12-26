@@ -333,6 +333,177 @@ public sealed class CommandGatePublicationTests : IDisposable
         }
     }
 
+    private sealed class ThrowingWriter(Stream stream, Exception exception) : StreamWriter(stream)
+    {
+        public override void WriteLine(string? value) => throw exception;
+    }
+
+    [Fact]
+    public void RunTestsHandler_InvalidRegexFilterWithControlChars_WritesSingleEscapedErrorLine()
+    {
+        UnityLeanMcpCompilationTracker.IsCompiling = false;
+        UnityLeanMcpCompilationTracker.RefreshPending = false;
+        UnityLeanMcpCompilationTracker.RefreshRequired = false;
+        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
+
+        string pattern = "bad(\r\nline2\t\\end";
+        string argsJson = UnityEngine.JsonUtility.ToJson(new UnityLeanMcp.RunTestsArgs
+        {
+            mode = "editmode",
+            groupNames = new[] { pattern }
+        });
+
+        using var response = new MemoryStream();
+        using var writer = new StreamWriter(response, new System.Text.UTF8Encoding(false)) { AutoFlush = true };
+        new RunTestsHandler().Handle("regex-escape " + ProtocolCodec.EscapeLine(argsJson), writer);
+
+        string raw = System.Text.Encoding.UTF8.GetString(response.ToArray()).TrimEnd('\r', '\n');
+        Assert.DoesNotContain("\r", raw);
+        Assert.DoesNotContain("\n", raw);
+        Assert.StartsWith("ERROR: ", raw);
+
+        string decoded = ProtocolCodec.UnescapeLine(ProtocolCodec.StripStatusPrefix(raw));
+        Assert.Contains("Invalid test filter 'groupNames[0]': invalid .NET regular expression:", decoded);
+        Assert.Contains(pattern, decoded);
+    }
+
+    [Fact]
+    public void RunTestsHandler_CoverageInitFailureWithMultilineMessage_EscapesResponseAndPersistsFailure()
+    {
+        string runId = "coverage-init-escape";
+        string responsePath = UnityLeanMcpPaths.GetTestResultsFile(runId);
+        string injectedMessage = "line1\r\nline2\tpath\\file";
+        UnityEngine.TestTools.Coverage.enabled = false;
+        RunTestsHandler.ActiveStateKnown = true;
+        RunTestsHandler.Active = false;
+        UnityLeanMcpCompilationTracker.IsCompiling = false;
+        UnityLeanMcpCompilationTracker.IsUpdating = false;
+        UnityLeanMcpCompilationTracker.RefreshRequired = false;
+        UnityLeanMcpCompilationTracker.RefreshPending = false;
+        UnityLeanMcpCompilationTracker.AwaitingCompilationStart = false;
+        UnityLeanMcpCompilationTracker.CompilationInProgress = false;
+        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
+        UnityEditor.EditorApplication.isCompiling = false;
+        UnityEditor.EditorApplication.isUpdating = false;
+        UnityEditor.AssetDatabase.RefreshFunc = _ => throw new IOException(injectedMessage);
+
+        try
+        {
+            using var response = new MemoryStream();
+            using var writer = new StreamWriter(response, new System.Text.UTF8Encoding(false)) { AutoFlush = true };
+            new RunTestsHandler().Handle(runId + " {\"mode\":\"editmode\",\"coverage\":true}", writer);
+
+            string raw = System.Text.Encoding.UTF8.GetString(response.ToArray()).TrimEnd('\r', '\n');
+            Assert.DoesNotContain("\r", raw);
+            Assert.DoesNotContain("\n", raw);
+            Assert.Equal("FAILURE Failed to initialize code coverage: line1\\r\\nline2\\tpath\\\\file", raw);
+            Assert.Equal(
+                "Failed to initialize code coverage: " + injectedMessage,
+                ProtocolCodec.UnescapeLine(ProtocolCodec.StripStatusPrefix(raw)));
+
+            UnityEditor.AssetDatabase.RefreshFunc = null;
+            for (int i = 0; i < 8 && !File.Exists(responsePath); i++) EditorApplication.Tick();
+
+            Assert.True(File.Exists(responsePath));
+            var result = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunResult>(File.ReadAllText(responsePath));
+            Assert.NotNull(result);
+            Assert.Equal(OperationStatus.Interrupted, result!.resultState);
+            Assert.Equal("Failed to initialize code coverage: " + injectedMessage, result.message);
+        }
+        finally
+        {
+            UnityEditor.AssetDatabase.RefreshFunc = null;
+        }
+    }
+
+    [Theory]
+    [InlineData("io")]
+    [InlineData("socket")]
+    public void RunTestsHandler_CoverageInitFailureWithBrokenWriter_PersistsCoverageFailureInsteadOfSocketError(string errorKind)
+    {
+        string runId = "coverage-init-broken-" + errorKind;
+        string responsePath = UnityLeanMcpPaths.GetTestResultsFile(runId);
+        UnityEngine.TestTools.Coverage.enabled = false;
+        RunTestsHandler.ActiveStateKnown = true;
+        RunTestsHandler.Active = false;
+        UnityLeanMcpCompilationTracker.IsCompiling = false;
+        UnityLeanMcpCompilationTracker.IsUpdating = false;
+        UnityLeanMcpCompilationTracker.RefreshRequired = false;
+        UnityLeanMcpCompilationTracker.RefreshPending = false;
+        UnityLeanMcpCompilationTracker.AwaitingCompilationStart = false;
+        UnityLeanMcpCompilationTracker.CompilationInProgress = false;
+        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = false;
+        UnityEditor.EditorApplication.isCompiling = false;
+        UnityEditor.EditorApplication.isUpdating = false;
+        UnityEditor.AssetDatabase.RefreshFunc = _ => throw new IOException("injected baseline refresh failure");
+
+        Exception writeException = errorKind == "socket"
+            ? new System.Net.Sockets.SocketException(10054)
+            : new IOException("socket closed");
+
+        try
+        {
+            using var response = new MemoryStream();
+            using var writer = new ThrowingWriter(response, writeException);
+            new RunTestsHandler().Handle(runId + " {\"mode\":\"editmode\",\"coverage\":true}", writer);
+
+            UnityEditor.AssetDatabase.RefreshFunc = null;
+            for (int i = 0; i < 8 && !File.Exists(responsePath); i++) EditorApplication.Tick();
+
+            Assert.True(File.Exists(responsePath));
+            var result = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunResult>(File.ReadAllText(responsePath));
+            Assert.NotNull(result);
+            Assert.Equal(OperationStatus.Interrupted, result!.resultState);
+            Assert.Equal("Failed to initialize code coverage: injected baseline refresh failure", result.message);
+        }
+        finally
+        {
+            UnityEditor.AssetDatabase.RefreshFunc = null;
+        }
+    }
+
+    [Fact]
+    public void GetCoverageHandler_InvalidJsonAndInputIdentityFailure_EscapeExceptionMessages()
+    {
+        using var invalidJsonStream = new MemoryStream();
+        using var invalidJsonWriter = new StreamWriter(invalidJsonStream, new System.Text.UTF8Encoding(false)) { AutoFlush = true };
+        new GetCoverageHandler().Handle(ProtocolCodec.EscapeLine("{\\bad}"), invalidJsonWriter);
+
+        string invalidJsonRaw = System.Text.Encoding.UTF8.GetString(invalidJsonStream.ToArray()).TrimEnd('\r', '\n');
+        Assert.DoesNotContain("\r", invalidJsonRaw);
+        Assert.DoesNotContain("\n", invalidJsonRaw);
+        Assert.StartsWith("ERROR: Invalid JSON for GetCoverageArgs: ", invalidJsonRaw);
+        Assert.Contains(@"\\", invalidJsonRaw);
+
+        string injectedMessage = "line1\r\nline2\tpath\\file";
+        SessionState.SetString(
+            CoverageLifecycleManager.CapturedCoverageKey,
+            "{\"runId\":\"prior\",\"inputIdentity\":\"abc\",\"files\":[]}");
+        UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc = () =>
+            throw new InvalidOperationException(injectedMessage);
+
+        try
+        {
+            using var identityStream = new MemoryStream();
+            using var identityWriter = new StreamWriter(identityStream, new System.Text.UTF8Encoding(false)) { AutoFlush = true };
+            GetCoverageHandler.WriteCoverage(new List<string> { "Assets/Foo.cs" }, _root, identityWriter);
+
+            string identityRaw = System.Text.Encoding.UTF8.GetString(identityStream.ToArray()).TrimEnd('\r', '\n');
+            Assert.DoesNotContain("\r", identityRaw);
+            Assert.DoesNotContain("\n", identityRaw);
+            Assert.Equal(
+                "FAILURE Could not verify whether coverage matches current compilation inputs: line1\\r\\nline2\\tpath\\\\file Run 'unity_test' with coverage: true to measure the current code.",
+                identityRaw);
+            Assert.Equal(
+                "Could not verify whether coverage matches current compilation inputs: " + injectedMessage + " Run 'unity_test' with coverage: true to measure the current code.",
+                ProtocolCodec.UnescapeLine(ProtocolCodec.StripStatusPrefix(identityRaw)));
+        }
+        finally
+        {
+            UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc = null;
+        }
+    }
+
     [Fact]
     public void CoverageCaptureAndQueryPreserveCaseDistinctSourcePathsOnUnix()
     {

@@ -644,7 +644,7 @@ namespace UnityLeanMcp
                     if (!IsShuttingDown())
                     {
                         LogUnexpectedException("client request", e);
-                        try { writer.WriteLine($"ERROR: {e.Message}"); } catch { }
+                        try { writer.WriteLine($"ERROR: {ProtocolCodec.EscapeLine(e.Message)}"); } catch { }
                     }
                 }
             }
