@@ -531,7 +531,7 @@ namespace UnityLeanMcp
                 state.EmitResultSuccessProperty = emitResultType != null ? emitResultType.GetProperty("Success") : null;
                 state.EmitResultDiagnosticsProperty = emitResultType != null ? emitResultType.GetProperty("Diagnostics") : null;
 
-                state.GetRootMethod = state.SyntaxTreeType.GetMethod("GetRoot", new Type[] { typeof(CancellationToken) }) ?? state.SyntaxTreeType.GetMethod("GetRoot", Type.EmptyTypes);
+                state.GetRootMethod = FindGetRootMethod(state.SyntaxTreeType);
                 if (state.GetRootMethod != null)
                 {
                     state.GetRootInvokeArgs = state.GetRootMethod.GetParameters().Length == 1
@@ -542,7 +542,7 @@ namespace UnityLeanMcp
                 Type syntaxNodeType = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.SyntaxNode");
                 if (syntaxNodeType != null)
                 {
-                    state.DescendantNodesMethod = syntaxNodeType.GetMethod("DescendantNodes", new Type[] { typeof(Func<,>).MakeGenericType(syntaxNodeType, typeof(bool)), typeof(bool) }) ?? syntaxNodeType.GetMethod("DescendantNodes", Type.EmptyTypes);
+                    state.DescendantNodesMethod = FindDescendantNodesMethod(syntaxNodeType);
                     if (state.DescendantNodesMethod != null)
                     {
                         state.DescendantNodesInvokeArgs = state.DescendantNodesMethod.GetParameters().Length == 2
@@ -569,6 +569,12 @@ namespace UnityLeanMcp
                 state.LocalFunctionStatementSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax");
                 state.ReturnStatementExpressionProperty = state.ReturnStatementSyntaxType != null ? state.ReturnStatementSyntaxType.GetProperty("Expression") : null;
                 state.MethodDeclarationIdentifierProperty = state.MethodDeclarationSyntaxType != null ? state.MethodDeclarationSyntaxType.GetProperty("Identifier") : null;
+
+                if (!HasRequiredSyntaxMembers(state))
+                {
+                    state.UnsupportedReason = "Could not bind all required Roslyn syntax reflection members.";
+                    return state;
+                }
 
                 try
                 {
@@ -735,6 +741,68 @@ namespace UnityLeanMcp
             }
 
             return best;
+        }
+
+        internal static MethodInfo FindGetRootMethod(Type syntaxTreeType)
+        {
+            if (syntaxTreeType == null)
+            {
+                return null;
+            }
+
+            return syntaxTreeType.GetMethod(
+                    "GetRoot",
+                    BindingFlags.Public | BindingFlags.Instance,
+                    null,
+                    new Type[] { typeof(CancellationToken) },
+                    null)
+                ?? syntaxTreeType.GetMethod(
+                    "GetRoot",
+                    BindingFlags.Public | BindingFlags.Instance,
+                    null,
+                    Type.EmptyTypes,
+                    null);
+        }
+
+        internal static MethodInfo FindDescendantNodesMethod(Type syntaxNodeType)
+        {
+            if (syntaxNodeType == null)
+            {
+                return null;
+            }
+
+            return syntaxNodeType.GetMethod(
+                    "DescendantNodes",
+                    BindingFlags.Public | BindingFlags.Instance,
+                    null,
+                    new Type[] { typeof(Func<,>).MakeGenericType(syntaxNodeType, typeof(bool)), typeof(bool) },
+                    null)
+                ?? syntaxNodeType.GetMethod(
+                    "DescendantNodes",
+                    BindingFlags.Public | BindingFlags.Instance,
+                    null,
+                    Type.EmptyTypes,
+                    null);
+        }
+
+        internal static bool HasRequiredSyntaxMembers(InitializationState state)
+        {
+            return state != null &&
+                state.GetRootMethod != null &&
+                state.DescendantNodesMethod != null &&
+                state.SyntaxNodeSpanProperty != null &&
+                state.SyntaxNodeParentProperty != null &&
+                state.TextSpanStartProperty != null &&
+                state.TextSpanLengthProperty != null &&
+                state.UsingDirectiveSyntaxType != null &&
+                state.ReturnStatementSyntaxType != null &&
+                state.MethodDeclarationSyntaxType != null &&
+                state.SimpleLambdaExpressionSyntaxType != null &&
+                state.ParenthesizedLambdaExpressionSyntaxType != null &&
+                state.AnonymousMethodExpressionSyntaxType != null &&
+                state.LocalFunctionStatementSyntaxType != null &&
+                state.ReturnStatementExpressionProperty != null &&
+                state.MethodDeclarationIdentifierProperty != null;
         }
 
 #pragma warning disable CS8622
