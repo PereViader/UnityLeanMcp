@@ -1667,6 +1667,76 @@ public class UnityProcessManagerTests
     }
 
     [Fact]
+    public void IsUnityRunning_UnlockedStaleLockfileWithUninspectableUnityProcessReturnsFalse()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_stale_lock_" + Guid.NewGuid().ToString("N"));
+        string tempSubDir = Path.Combine(tempDir, "Temp");
+        Directory.CreateDirectory(tempSubDir);
+
+        using var candidate = StartDummyProcess();
+        string lockFilePath = Path.Combine(tempSubDir, "UnityLockfile");
+
+        try
+        {
+            // Pad so the file length is never 4 bytes (which TryReadLockFilePid treats as raw Int32).
+            File.WriteAllText(lockFilePath, $"    {candidate.Id}\n");
+
+            var procManager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance)
+            {
+                ProcessProvider = () => Array.Empty<Process>(),
+                ProcessCommandLineProvider = _ => string.Empty
+            };
+
+            Assert.False(procManager.IsUnityRunning(out int? processId));
+            Assert.Null(processId);
+            Assert.True(File.Exists(lockFilePath), "Probing a stale Unity lockfile must not delete it.");
+        }
+        finally
+        {
+            try { if (!candidate.HasExited) candidate.Kill(true); } catch { }
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void IsUnityRunning_LockedLockfileWithUninspectableUnityProcessReturnsTrue()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_locked_uninspectable_" + Guid.NewGuid().ToString("N"));
+        string tempSubDir = Path.Combine(tempDir, "Temp");
+        Directory.CreateDirectory(tempSubDir);
+
+        using var candidate = StartDummyProcess();
+        string lockFilePath = Path.Combine(tempSubDir, "UnityLockfile");
+
+        try
+        {
+            // Pad so the file length is never 4 bytes (which TryReadLockFilePid treats as raw Int32).
+            File.WriteAllText(lockFilePath, $"    {candidate.Id}\n");
+
+            // Hold a read lock that blocks IsFileLocked's ReadWrite/Share.None probe
+            // while allowing ReadFileWithRetry (Read/Share.ReadWrite|Delete) to read the PID
+            // consistently on Windows, Linux, and macOS.
+            using (var lockStream = File.Open(lockFilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var procManager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance)
+                {
+                    ProcessProvider = () => Array.Empty<Process>(),
+                    ProcessCommandLineProvider = _ => string.Empty
+                };
+
+                Assert.True(procManager.IsUnityRunning(out int? processId));
+                Assert.Equal(candidate.Id, processId);
+                Assert.True(File.Exists(lockFilePath), "An actively held Unity lockfile must not be deleted while probing ownership.");
+            }
+        }
+        finally
+        {
+            try { if (!candidate.HasExited) candidate.Kill(true); } catch { }
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task EnsureUnityRunningAsync_WhenProjectLockIsHeldButItsProcessCannotBeAttributed_WaitsWithoutStartingBatchUnity()
     {
         string projectRoot = Path.Combine(Path.GetTempPath(), "unity_pm_test_unattributed_lock_" + Guid.NewGuid().ToString("N"));
