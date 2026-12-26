@@ -1737,6 +1737,125 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Equal("available", result!.coverageStatus);
     }
 
+    [Fact]
+    public void BeginAttemptRestoration_WhenCaptureReturnsFalse_PreservesCaptureAttemptedAndPreventsRecapture()
+    {
+        const string runId = "coverage-capture-false-preserves-claim";
+        UnityEngine.TestTools.Coverage.enabled = false;
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        PrepareCoverageForRun(runId);
+        RunTestsHandler.MarkCoverageRunStarted(runId);
+        RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
+
+        // Simulate Coverage.enabled turning false right before restoration attempts capture.
+        UnityEngine.TestTools.Coverage.enabled = false;
+        var outcome = CoverageLifecycleManager.CompleteCoverageAttempt(runId);
+        Assert.Equal(CoverageCompletionState.Pending, outcome.State);
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        var root = document.RootElement;
+        Assert.Equal(CoverageAttemptPhase.Restoring, root.GetProperty("phase").GetString());
+        Assert.True(root.GetProperty("terminalResultClaimed").GetBoolean());
+        Assert.True(root.GetProperty("captureAttempted").GetBoolean());
+        Assert.Equal(CoverageCompletionOutcome.UnavailableStatus, root.GetProperty("captureStatus").GetString());
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+
+        // Re-enabling Coverage must not allow a second capture attempt.
+        UnityEngine.TestTools.Coverage.enabled = true;
+        Assert.False(CoverageLifecycleManager.CaptureCoverage(runId));
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+    }
+
+    [Fact]
+    public void BeginAttemptRestoration_WhenCaptureThrows_PreservesCaptureAttemptedAndPreventsRecapture()
+    {
+        const string runId = "coverage-capture-throw-preserves-claim";
+        UnityEngine.TestTools.Coverage.enabled = true;
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        PrepareCoverageForRun(runId);
+        RunTestsHandler.MarkCoverageRunStarted(runId);
+        RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
+
+        UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc =
+            () => throw new InvalidOperationException("Simulated identity failure during capture.");
+        try
+        {
+            var outcome = CoverageLifecycleManager.CompleteCoverageAttempt(runId);
+            Assert.Equal(CoverageCompletionState.Pending, outcome.State);
+        }
+        finally
+        {
+            UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc = null;
+        }
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        var root = document.RootElement;
+        Assert.Equal(CoverageAttemptPhase.Restoring, root.GetProperty("phase").GetString());
+        Assert.True(root.GetProperty("terminalResultClaimed").GetBoolean());
+        Assert.True(root.GetProperty("captureAttempted").GetBoolean());
+        Assert.Equal(CoverageCompletionOutcome.UnavailableStatus, root.GetProperty("captureStatus").GetString());
+        Assert.Contains("Simulated identity failure during capture.", root.GetProperty("captureMessage").GetString());
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+
+        // One-shot capture claim must remain set even after the exception.
+        Assert.False(CoverageLifecycleManager.CaptureCoverage(runId));
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+    }
+
+    [Fact]
+    public void BeginAttemptRestoration_WhenTerminalResultNotYetClaimed_PersistsClaimBeforeCaptureAndCapturesCoverage()
+    {
+        const string runId = "coverage-persist-terminal-claim-before-capture";
+        UnityEngine.TestTools.Coverage.enabled = true;
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        PrepareCoverageForRun(runId);
+        RunTestsHandler.MarkCoverageRunStarted(runId);
+        RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
+
+        // Reset terminalResultClaimed in persisted SessionState while keeping testCompleted and runnerStarted true.
+        var json = System.Text.Json.Nodes.JsonNode.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!)!.AsObject();
+        json["terminalResultClaimed"] = false;
+        SessionState.SetString(CoverageLifecycleManager.CoverageAttemptKey, json.ToJsonString());
+
+        var outcome = CoverageLifecycleManager.CompleteCoverageAttempt(runId);
+        Assert.Equal(CoverageCompletionState.Pending, outcome.State);
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        var root = document.RootElement;
+        Assert.Equal(CoverageAttemptPhase.Restoring, root.GetProperty("phase").GetString());
+        Assert.True(root.GetProperty("terminalResultClaimed").GetBoolean());
+        Assert.True(root.GetProperty("captureAttempted").GetBoolean());
+        Assert.Equal(CoverageCompletionOutcome.AvailableStatus, root.GetProperty("captureStatus").GetString());
+        Assert.NotEmpty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+    }
+
+    [Fact]
+    public void BeginAttemptRestoration_WhenCaptureSucceeds_PersistsCaptureAttempted()
+    {
+        const string runId = "coverage-capture-success-persists-claim";
+        UnityEngine.TestTools.Coverage.enabled = true;
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        PrepareCoverageForRun(runId);
+        RunTestsHandler.MarkCoverageRunStarted(runId);
+        RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
+
+        var outcome = CoverageLifecycleManager.CompleteCoverageAttempt(runId);
+        Assert.Equal(CoverageCompletionState.Pending, outcome.State);
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        var root = document.RootElement;
+        Assert.Equal(CoverageAttemptPhase.Restoring, root.GetProperty("phase").GetString());
+        Assert.True(root.GetProperty("terminalResultClaimed").GetBoolean());
+        Assert.True(root.GetProperty("captureAttempted").GetBoolean());
+        Assert.Equal(CoverageCompletionOutcome.AvailableStatus, root.GetProperty("captureStatus").GetString());
+        Assert.NotEmpty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
