@@ -906,6 +906,43 @@ public sealed class UnityInspectHierarchyAndUiTests : IDisposable
     }
 
     [Fact]
+    public void UIDocument_NoArgs_IncludesInactiveDocumentsAndPassesIncludeInactiveTrue()
+    {
+        var activeGo = new GameObject("ActiveHUD", typeof(UnityEngine.UIElements.UIDocument));
+        var activeDoc = activeGo.GetComponent<UnityEngine.UIElements.UIDocument>()!;
+        activeDoc.name = "ActiveDoc";
+        activeDoc.rootVisualElement = new UnityEngine.UIElements.VisualElement { name = "active-root" };
+
+        var inactiveGo = new GameObject("InactiveHUD", typeof(UnityEngine.UIElements.UIDocument))
+        {
+            activeSelf = false
+        };
+        var inactiveDoc = inactiveGo.GetComponent<UnityEngine.UIElements.UIDocument>()!;
+        inactiveDoc.name = "InactiveDoc";
+        inactiveDoc.rootVisualElement = new UnityEngine.UIElements.VisualElement { name = "inactive-root" };
+
+        string allDocsResult = Inspect.UIDocument();
+        Assert.Contains("ActiveDoc", allDocsResult);
+        Assert.Contains("InactiveDoc", allDocsResult);
+
+        bool? observedIncludeInactive = null;
+        UnityEngine.Object.FindObjectsOfTypeWithInactiveFunc = (type, includeInactive) =>
+        {
+            if (type == typeof(UnityEngine.UIElements.UIDocument))
+            {
+                observedIncludeInactive = includeInactive;
+                return includeInactive ? new object[] { activeDoc, inactiveDoc } : new object[] { activeDoc };
+            }
+            return Array.Empty<object>();
+        };
+
+        string hookedResult = Inspect.UIDocument();
+        Assert.True(observedIncludeInactive);
+        Assert.Contains("ActiveDoc", hookedResult);
+        Assert.Contains("InactiveDoc", hookedResult);
+    }
+
+    [Fact]
     public void Object_WithVisualElement_TraversesElementTree()
     {
         var ve = new UnityEngine.UIElements.VisualElement { name = "polyVE" };
@@ -1906,7 +1943,7 @@ public sealed class UnityInspectHierarchyAndUiTests : IDisposable
     }
 
     [Fact]
-    public void Audit_FolderPrefabs_PreservesCaseDistinctPrefabPathsAndUsesOrdinalFolderMatching()
+    public void Audit_FolderPrefabs_UsesPlatformPathComparisonForContainmentAndDedup()
     {
         var upperGo = new GameObject("EnemyUpper");
         upperGo.AddRawComponent(null);
@@ -1941,8 +1978,88 @@ public sealed class UnityInspectHierarchyAndUiTests : IDisposable
 
         Assert.Contains("Audit of Folder \"Assets/Prefabs/CaseTest\" (2 prefab(s)): 2 issue(s) found (2 GameObject(s) scanned):", result);
         Assert.Contains("prefab: \"Assets/Prefabs/CaseTest/Enemy.prefab\"", result);
-        Assert.Contains("prefab: \"Assets/Prefabs/CaseTest/enemy.prefab\"", result);
-        Assert.DoesNotContain("Ignored.prefab", result);
+
+        if (RealPathResolver.PathComparison == StringComparison.OrdinalIgnoreCase)
+        {
+            Assert.DoesNotContain("prefab: \"Assets/Prefabs/CaseTest/enemy.prefab\"", result);
+            Assert.Contains("prefab: \"assets/prefabs/casetest/Ignored.prefab\"", result);
+        }
+        else
+        {
+            Assert.Contains("prefab: \"Assets/Prefabs/CaseTest/enemy.prefab\"", result);
+            Assert.DoesNotContain("Ignored.prefab", result);
+        }
+    }
+
+    [Fact]
+    public void Audit_FolderValidation_AcceptsCaseInsensitiveAssetsAndPackagesRoots()
+    {
+        var crateGo = new GameObject("Crate");
+        crateGo.AddRawComponent(null);
+        var canonicalGo = new GameObject("Canonical");
+        canonicalGo.AddRawComponent(null);
+        var widgetGo = new GameObject("Widget");
+        widgetGo.AddRawComponent(null);
+
+        var prefabsByPath = new Dictionary<string, GameObject>(StringComparer.Ordinal)
+        {
+            ["assets/prefabs/Crate.prefab"] = crateGo,
+            ["Assets/Prefabs/Canonical.prefab"] = canonicalGo,
+            ["packages/com.example/prefabs/Widget.prefab"] = widgetGo
+        };
+        var guidsToPath = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["guid-crate"] = "assets/prefabs/Crate.prefab",
+            ["guid-canonical"] = "Assets/Prefabs/Canonical.prefab",
+            ["guid-widget"] = "packages/com.example/prefabs/Widget.prefab"
+        };
+
+        var queriedFolders = new List<string>();
+        AssetDatabase.IsValidFolderFunc = path =>
+            string.Equals(path, "assets/prefabs", StringComparison.Ordinal) ||
+            string.Equals(path, "packages/com.example/prefabs", StringComparison.Ordinal);
+        AssetDatabase.FindAssetsInFoldersFunc = (_, folders) =>
+        {
+            if (folders.Length != 1) return Array.Empty<string>();
+            queriedFolders.Add(folders[0]);
+            return folders[0] switch
+            {
+                "assets" or "packages" => Array.Empty<string>(),
+                "assets/prefabs" => new[] { "guid-crate", "guid-canonical" },
+                "packages/com.example/prefabs" => new[] { "guid-widget" },
+                _ => Array.Empty<string>()
+            };
+        };
+        AssetDatabase.GUIDToAssetPathFunc = guid => guidsToPath.TryGetValue(guid, out var p) ? p : string.Empty;
+        PrefabUtility.LoadPrefabContentsFunc = path => prefabsByPath.TryGetValue(path, out var go) ? go : null;
+        PrefabUtility.UnloadPrefabContentsAction = _ => { };
+
+        Assert.Equal("(No prefab assets found in folder: \"assets\")", Inspect.Audit("assets"));
+        Assert.Equal("(No prefab assets found in folder: \"packages\")", Inspect.Audit("packages"));
+
+        string assetsSubfolderResult = Inspect.Audit("assets/prefabs");
+        Assert.Contains("prefab: \"assets/prefabs/Crate.prefab\"", assetsSubfolderResult);
+        if (RealPathResolver.PathComparison == StringComparison.OrdinalIgnoreCase)
+        {
+            Assert.Contains("prefab: \"Assets/Prefabs/Canonical.prefab\"", assetsSubfolderResult);
+        }
+        else
+        {
+            Assert.DoesNotContain("Canonical.prefab", assetsSubfolderResult);
+        }
+
+        string packagesSubfolderResult = Inspect.Audit("packages/com.example/prefabs");
+        Assert.Contains("prefab: \"packages/com.example/prefabs/Widget.prefab\"", packagesSubfolderResult);
+
+        Assert.Equal(new[] { "assets", "packages", "assets/prefabs", "packages/com.example/prefabs" }, queriedFolders);
+
+        AssetDatabase.FindAssetsInFoldersFunc = (_, _) =>
+            throw new InvalidOperationException("Folder search should not be invoked for traversal paths.");
+        AssetDatabase.LoadMainAssetAtPathFunc = _ => null;
+        AssetDatabase.AssetPathToGUIDFunc = _ => string.Empty;
+
+        Assert.Equal("(Audit target not found: \"assets/../outside\")", Inspect.Audit("assets/../outside"));
+        Assert.Equal("(Audit target not found: \"packages/../outside\")", Inspect.Audit("packages/../outside"));
     }
 
     [Fact]
