@@ -518,6 +518,16 @@ public sealed class RoslynCompilerHelperTests
     {
         UnityLeanMcp.RoslynReflectionHost.ResetState();
 
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.CurrentState);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.CodeAnalysisAssembly);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.RoslynDirectory);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.ParseTextMethod);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.CreateFromFileMethod);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.CreateCompilationMethod);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.AddSyntaxTreesMethod);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.EmitMethod);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.GetRootMethod);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.DescendantNodesMethod);
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.ParseTextDefaultArgsTemplate);
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.CreateFromFileDefaultArgsTemplate);
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.EmitDefaultArgsTemplate);
@@ -531,9 +541,85 @@ public sealed class RoslynCompilerHelperTests
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.TextSpanLengthProperty);
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.ReturnStatementExpressionProperty);
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.MethodDeclarationIdentifierProperty);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.CompilationType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.SyntaxTreeType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.SyntaxTreeBaseType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.MetadataReferenceType);
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.UsingDirectiveSyntaxType);
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.ReturnStatementSyntaxType);
         Assert.Null(UnityLeanMcp.RoslynReflectionHost.MethodDeclarationSyntaxType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.SimpleLambdaExpressionSyntaxType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.ParenthesizedLambdaExpressionSyntaxType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.AnonymousMethodExpressionSyntaxType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.LocalFunctionStatementSyntaxType);
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.CompilationOptions);
+    }
+
+    [Fact]
+    public void RoslynReflectionHost_InitializationState_IsImmutableAndFailsCleanlyForMissingDirectory()
+    {
+        var fields = typeof(UnityLeanMcp.RoslynReflectionHost.InitializationState).GetFields(
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        Assert.NotEmpty(fields);
+        Assert.All(fields, field => Assert.True(field.IsInitOnly, $"Field '{field.Name}' must be readonly."));
+
+        string missingPath = Path.Combine(Path.GetTempPath(), "unity_roslyn_snapshot_missing_" + Guid.NewGuid().ToString("N"));
+        var state = new UnityLeanMcp.RoslynReflectionHost.InitializationState(missingPath);
+
+        Assert.False(state.IsSupported);
+        Assert.Contains("invalid or does not exist", state.UnsupportedReason);
+        Assert.Null(state.CodeAnalysisAssembly);
+        Assert.Null(state.RoslynDirectory);
+        Assert.Null(state.ParseTextMethod);
+        Assert.Null(state.CreateFromFileMethod);
+        Assert.Null(state.CompilationOptions);
+    }
+
+    [Fact]
+    public async Task RoslynReflectionHost_GetSupportStatus_AndResetState_AreConsistentUnderConcurrency()
+    {
+        string originalContentsPath = UnityEditor.EditorApplication.applicationContentsPath;
+        string missingPath = Path.Combine(Path.GetTempPath(), "unity_roslyn_race_missing_" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            UnityEditor.EditorApplication.applicationContentsPath = missingPath;
+            UnityLeanMcp.RoslynReflectionHost.ResetState();
+
+            using var start = new System.Threading.ManualResetEventSlim(false);
+            var tasks = new Task[6];
+            for (int i = 0; i < tasks.Length; i++)
+            {
+                bool isResetter = i % 2 == 0;
+                tasks[i] = Task.Run(() =>
+                {
+                    start.Wait();
+                    for (int iter = 0; iter < 50; iter++)
+                    {
+                        if (isResetter)
+                        {
+                            UnityLeanMcp.RoslynReflectionHost.ResetState();
+                        }
+                        else
+                        {
+                            var status = UnityLeanMcp.RoslynReflectionHost.GetSupportStatus();
+                            Assert.False(status.IsSupported);
+                            Assert.NotNull(status.UnsupportedReason);
+                            Assert.Null(UnityLeanMcp.RoslynReflectionHost.CurrentState);
+                            Assert.Null(UnityLeanMcp.RoslynReflectionHost.ParseTextMethod);
+                        }
+                    }
+                });
+            }
+
+            start.Set();
+            await Task.WhenAll(tasks);
+        }
+        finally
+        {
+            UnityEditor.EditorApplication.applicationContentsPath = originalContentsPath;
+            UnityLeanMcp.RoslynReflectionHost.ResetState();
+        }
     }
 
     [Fact]
