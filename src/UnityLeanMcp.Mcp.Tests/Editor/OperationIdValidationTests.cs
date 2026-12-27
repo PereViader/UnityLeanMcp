@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text;
 using UnityEditor;
+using UnityEditor.TestTools.TestRunner.Api;
 using UnityLeanMcp;
 
 namespace UnityLeanMcp.Mcp.Tests;
@@ -20,8 +21,8 @@ public sealed class OperationIdValidationTests : IDisposable
         UnityCommandGate.ForceReset();
         UnityCommandGate.RetryThrottleMs = 0;
         SessionState.EraseString("UnityLeanMcp_PendingResult");
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         CancelOperationHandler.CancelRouteHook = null;
         UnityCommandGate.WriteAtomicHook = null;
         UnityLeanMcpDispatcher.Clear();
@@ -355,7 +356,7 @@ public sealed class OperationIdValidationTests : IDisposable
     {
         UnityCommandGate.ForceReset();
         SessionState.EraseString("UnityLeanMcp_PendingResult");
-        RunTestsHandler.Active = false;
+        TestRunnerApi.Active = false;
         CancelOperationHandler.CancelRouteHook = null;
         UnityCommandGate.WriteAtomicHook = null;
         UnityLeanMcpDispatcher.Clear();
