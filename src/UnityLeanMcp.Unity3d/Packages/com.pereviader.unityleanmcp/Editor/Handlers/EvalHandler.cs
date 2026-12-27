@@ -253,13 +253,5 @@ namespace UnityLeanMcp
 
         internal static string BuildSource(string methodBody, bool isVoid, List<string> userUsings = null) =>
             RoslynSyntaxInspector.BuildEvalSource(methodBody, isVoid, userUsings);
-
-        public static void MarkInterrupted(string message, string targetOperationId = null)
-        {
-            var operation = UnityCommandGate.ReadSnapshot();
-            string opId = targetOperationId ?? operation?.OperationId;
-            string resultFilePath = UnityLeanMcpPaths.GetEvalResultFile(opId);
-            OperationExecutionEngine.MarkInterrupted(OperationKinds.Eval, resultFilePath, message, targetOperationId);
-        }
     }
 }

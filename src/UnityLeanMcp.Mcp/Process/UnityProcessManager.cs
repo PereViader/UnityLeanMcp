@@ -26,6 +26,7 @@ public partial class UnityProcessManager : IUnityProcessManager
     internal string? LaunchMode { get; init; }
     internal Func<Process[]>? ProcessProvider { get; init; }
     internal Func<string, long, string>? StartupLogReader { get; init; }
+    internal Func<string, FileStream>? StartupLockOpener { get; init; }
     internal Func<Process, string?>? ProcessCommandLineProvider { get; set; }
     internal Func<int, string?>? LinuxProcessCwdProvider { get; set; }
 
@@ -281,8 +282,6 @@ public partial class UnityProcessManager : IUnityProcessManager
         PurgeOperationState();
         return true;
     }
-
-    public Task<bool> StopUnityAsync(CancellationToken cancellationToken) => StopUnityAsync(false, cancellationToken);
 
     private async Task WaitForUnityExitAsync(CancellationToken cancellationToken)
     {

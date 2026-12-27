@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text;
 using UnityEditor;
 using UnityEditor.Compilation;
+using UnityEditor.TestTools.TestRunner.Api;
 using UnityLeanMcp;
 
 namespace UnityLeanMcp.Mcp.Tests;
@@ -29,8 +30,8 @@ public sealed class CompilationInputIdentityCalculatorTests : IDisposable
         EditorApplication.isUpdating = false;
         UnityCommandGate.ForceReset();
         UnityCommandGate.RetryThrottleMs = 0;
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         UnityLeanMcpCompilationTracker.IsCompiling = false;
         UnityLeanMcpCompilationTracker.IsUpdating = false;
         UnityLeanMcpCompilationTracker.RefreshRequired = false;
@@ -308,8 +309,8 @@ public sealed class CompilationInputIdentityCalculatorTests : IDisposable
 
         UnityCommandGate.ForceReset();
         UnityCommandGate.RetryThrottleMs = 100;
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         RunTestsHandler.s_CurrentTestJobGuid = null!;
         RunTestsHandler.ClearCachedRunState();
         UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.OnExecute = null;
