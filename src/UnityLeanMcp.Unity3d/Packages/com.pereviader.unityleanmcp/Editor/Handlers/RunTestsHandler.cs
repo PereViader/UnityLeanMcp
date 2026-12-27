@@ -411,7 +411,7 @@ namespace UnityLeanMcp
                 string path = UnityLeanMcpPaths.TestResultsFile;
                 if (!File.Exists(path) && Directory.Exists(UnityLeanMcpPaths.TempDir))
                 {
-                    var files = new DirectoryInfo(UnityLeanMcpPaths.TempDir).GetFiles("unity_test_*.json");
+                    var files = new DirectoryInfo(UnityLeanMcpPaths.TempDir).GetFiles(IpcFileNames.TestResultSearchPattern);
                     if (files.Length > 0)
                     {
                         Array.Sort(files, (a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));

@@ -6,24 +6,18 @@ namespace UnityLeanMcp.Mcp;
 public class UnityPathResolver : IUnityPathResolver
 {
     public string ProjectRoot { get; }
-    public string TempDir => Path.Combine(ProjectRoot, "Temp");
-    public string CompilationErrorsFile => Path.Combine(TempDir, "unity_compilation_errors.txt");
-    public string PortFile => Path.Combine(TempDir, "unity_lean_mcp_port.txt");
+    public string TempDir => Path.Combine(ProjectRoot, IpcFileNames.TempDirectory);
+    public string CompilationErrorsFile => Path.Combine(TempDir, IpcFileNames.CompilationErrors);
+    public string PortFile => Path.Combine(TempDir, IpcFileNames.Port);
     public string LogFile => Path.Combine(TempDir, "unity_background_log.txt");
     public string PidFile => Path.Combine(TempDir, "unity_lean_mcp_process.pid");
     public string StartupLockFile => Path.Combine(TempDir, "unity_lean_mcp_startup.lock");
-    public string TestRunningFile => Path.Combine(TempDir, "unity_test_running.txt");
+    public string TestRunningFile => Path.Combine(TempDir, IpcFileNames.TestRunning);
     public string GetResultFilePath(UnityOperationKind kind, string? operationId = null) => kind switch
     {
-        UnityOperationKind.Refresh or UnityOperationKind.Recompile => string.IsNullOrEmpty(operationId)
-            ? Path.Combine(TempDir, "unity_refresh_result.json")
-            : Path.Combine(TempDir, $"unity_refresh_{operationId}.json"),
-        UnityOperationKind.Test => string.IsNullOrEmpty(operationId)
-            ? Path.Combine(TempDir, "unity_test_results.json")
-            : Path.Combine(TempDir, $"unity_test_{operationId}.json"),
-        UnityOperationKind.Eval => string.IsNullOrEmpty(operationId)
-            ? Path.Combine(TempDir, "unity_eval_result.json")
-            : Path.Combine(TempDir, $"unity_eval_{operationId}.json"),
+        UnityOperationKind.Refresh or UnityOperationKind.Recompile => Path.Combine(TempDir, IpcFileNames.GetRefreshResultFileName(operationId)),
+        UnityOperationKind.Test => Path.Combine(TempDir, IpcFileNames.GetTestResultFileName(operationId)),
+        UnityOperationKind.Eval => Path.Combine(TempDir, IpcFileNames.GetEvalResultFileName(operationId)),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
     };
 

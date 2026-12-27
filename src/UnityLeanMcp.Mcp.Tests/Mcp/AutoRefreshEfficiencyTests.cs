@@ -184,7 +184,7 @@ public sealed class AutoRefreshEfficiencyTests
         context.Transport.RefreshShouldFail = true;
         context.Transport.RefreshInterrupted = interrupted;
 
-        var result = await context.Client.EvalAsync("return 42;", CancellationToken.None);
+        var result = await context.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
         Assert.False(result.Success);
         Assert.Equal(interrupted, result.Interrupted);
