@@ -343,6 +343,39 @@ public sealed class OperationIdValidationTests : IDisposable
         Assert.Equal("ERROR: Missing operation id or test parameters", response);
     }
 
+    [Fact]
+    public void CancelOperationHandler_IsTerminalInterruptedResult_ScopesProbeToOperationKind()
+    {
+        const string opId = "kind-scoped-op";
+        string testPath = UnityLeanMcpPaths.GetTestResultsFile(opId);
+        string evalPath = UnityLeanMcpPaths.GetEvalResultFile(opId);
+        string refreshPath = UnityLeanMcpPaths.GetRefreshResultFile(opId);
+
+        File.WriteAllText(testPath, "{\"runId\":\"" + opId + "\",\"success\":false,\"resultState\":\"Cancelled\"}");
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Recompile, opId));
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(opId));
+
+        File.Delete(testPath);
+        File.WriteAllText(evalPath, "{\"runId\":\"" + opId + "\",\"success\":false,\"interrupted\":true}");
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
+
+        File.Delete(evalPath);
+        File.WriteAllText(refreshPath, "{\"operationId\":\"" + opId + "\",\"completed\":true,\"interrupted\":true}");
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Recompile, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
+
+        // Unknown kind falls back to checking all three files.
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult("unknown-kind", opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, "../invalid"));
+    }
+
     private sealed class CompilationProbe(string kind) : CompilationCommandHandlerBase
     {
         public int Executions { get; private set; }

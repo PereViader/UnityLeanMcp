@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -20,28 +19,14 @@ namespace UnityLeanMcp
     /// </summary>
     public static partial class Inspect
     {
-        public const int DefaultMaxDepth = 32;
-        public const int DefaultMaxItems = 100;
-        public const int DefaultMaxOutputCharacters = 64 * 1024;
+        public const int DefaultMaxDepth = UnityResultFormatter.DefaultMaxDepth;
+        public const int DefaultMaxItems = UnityResultFormatter.DefaultMaxItems;
+        public const int DefaultMaxOutputCharacters = UnityResultFormatter.DefaultMaxOutputCharacters;
 
-        internal const string CycleTruncationMarker = "... (truncated: cycle detected)";
-        internal const string DepthTruncationMarker = "... (truncated: maximum depth reached)";
-        internal const string ItemTruncationMarker = "... (truncated: maximum item count reached)";
-        internal const string OutputTruncationMarker = "... (truncated: maximum output size reached)";
-
-        private sealed class ReferenceIdentityComparer<T> : IEqualityComparer<T> where T : class
-        {
-            public static readonly ReferenceIdentityComparer<T> Instance = new ReferenceIdentityComparer<T>();
-            public bool Equals(T x, T y) => ReferenceEquals(x, y);
-            public int GetHashCode(T obj) => RuntimeHelpers.GetHashCode(obj);
-        }
-
-        private sealed class ReferenceIdentityComparer : IEqualityComparer<object>
-        {
-            public static readonly ReferenceIdentityComparer Instance = new ReferenceIdentityComparer();
-            public new bool Equals(object x, object y) => ReferenceEquals(x, y);
-            public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
-        }
+        internal const string CycleTruncationMarker = UnityResultFormatter.CycleTruncationMarker;
+        internal const string DepthTruncationMarker = UnityResultFormatter.DepthTruncationMarker;
+        internal const string ItemTruncationMarker = UnityResultFormatter.ItemTruncationMarker;
+        internal const string OutputTruncationMarker = UnityResultFormatter.OutputTruncationMarker;
 
         #region Shared Formatting & Guardrail Helpers
 
@@ -107,15 +92,96 @@ namespace UnityLeanMcp
             return resolved;
         }
 
-        private static string FormatTextSummary(string text, int maxLength = 30)
+        internal static string NormalizeProjectRelativePath(string path)
         {
-            if (string.IsNullOrEmpty(text)) return "";
-            string singleLine = text.Replace("\r", "").Replace("\n", "\\n");
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return string.Empty;
+            }
+
+            string clean = path.Trim().Replace('\\', '/');
+            while (clean.Length > 1)
+            {
+                if (clean.StartsWith("./", StringComparison.Ordinal))
+                {
+                    clean = clean.Substring(2);
+                }
+                else if (clean[0] == '/')
+                {
+                    clean = clean.TrimStart('/');
+                    if (clean.Length == 0)
+                    {
+                        return "/";
+                    }
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            while (clean.Length > 1 && clean[clean.Length - 1] == '/')
+            {
+                clean = clean.Substring(0, clean.Length - 1);
+            }
+
+            return clean;
+        }
+
+        internal static string TruncateSingleLine(
+            string text,
+            int maxLength,
+            string newlineReplacement = "\\n",
+            string crReplacement = "")
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return string.Empty;
+            }
+
+            string singleLine = text.Replace("\r", crReplacement).Replace("\n", newlineReplacement);
             if (singleLine.Length > maxLength)
             {
-                singleLine = singleLine.Substring(0, maxLength) + "...";
+                int prefixLength = Math.Max(0, maxLength);
+                if (prefixLength > 0 && char.IsHighSurrogate(singleLine[prefixLength - 1]))
+                {
+                    prefixLength--;
+                }
+
+                return singleLine.Substring(0, prefixLength) + "...";
             }
+
             return singleLine;
+        }
+
+        private static string FormatTextSummary(string text, int maxLength = 30)
+        {
+            return TruncateSingleLine(text, maxLength);
+        }
+
+        private static string FormatComponentList(Component[] comps, string emptyFallback = "No Components")
+        {
+            if (comps == null || comps.Length == 0)
+            {
+                return emptyFallback;
+            }
+
+            var compNames = new List<string>(comps.Length);
+            for (int c = 0; c < comps.Length; c++)
+            {
+                var comp = comps[c];
+                if (comp == null)
+                {
+                    compNames.Add("Missing Script");
+                }
+                else
+                {
+                    try { compNames.Add(comp.GetType().Name); }
+                    catch { compNames.Add("Unknown Component"); }
+                }
+            }
+
+            return compNames.Count > 0 ? string.Join(", ", compNames) : emptyFallback;
         }
 
         private static string GetHierarchyPath(Transform t)

@@ -667,4 +667,18 @@ public class UnityInspectConsoleTests
         Assert.Contains("(x2) [Warning] [Subsystem] Important event", result);
         Assert.DoesNotContain("[NoiseTag]", result);
     }
+
+    [Fact]
+    public void TruncateSingleLine_RespectsSurrogatePairsAndCustomLineEndingReplacements()
+    {
+        // "ab😀c" has length 5 (high surrogate at index 2, low surrogate at index 3).
+        Assert.Equal("ab...", Inspect.TruncateSingleLine("ab😀c", 3));
+        Assert.Equal("ab😀...", Inspect.TruncateSingleLine("ab😀c", 4));
+        Assert.Equal("ab😀c", Inspect.TruncateSingleLine("ab😀c", 5));
+        Assert.Equal("line1\\nline2", Inspect.TruncateSingleLine("line1\r\nline2", 40));
+        Assert.Equal("line1  line2", Inspect.TruncateSingleLine("line1\r\nline2", 40, newlineReplacement: " ", crReplacement: " "));
+        Assert.Equal(string.Empty, Inspect.TruncateSingleLine(null, 10));
+        Assert.Equal(string.Empty, Inspect.TruncateSingleLine(string.Empty, 10));
+        Assert.Equal("...", Inspect.TruncateSingleLine("abc", 0));
+    }
 }

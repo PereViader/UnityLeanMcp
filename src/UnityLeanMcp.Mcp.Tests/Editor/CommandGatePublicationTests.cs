@@ -1339,9 +1339,8 @@ public sealed class CommandGatePublicationTests : IDisposable
 
         var pointsByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(StringComparer.OrdinalIgnoreCase);
         var pathCache = new Dictionary<string, string>(StringComparer.Ordinal);
-        var filters = new List<string> { "" };
 
-        CoverageSequencePointHarvester.ProcessMethod(sampleMethod, _root, filters, pointsByFile, pathCache);
+        CoverageSequencePointHarvester.ProcessMethod(sampleMethod, _root, pointsByFile, pathCache);
 
         Assert.Single(pointsByFile);
         Assert.True(pointsByFile.TryGetValue("Assets/Scripts/Sample.cs", out var recordedPoints));
@@ -1356,7 +1355,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         {
             [rawFile] = "Assets/Cached/CustomMapped.cs"
         };
-        CoverageSequencePointHarvester.ProcessMethod(sampleMethod, _root, filters, pointsWithCustomCache, customCache);
+        CoverageSequencePointHarvester.ProcessMethod(sampleMethod, _root, pointsWithCustomCache, customCache);
         Assert.True(pointsWithCustomCache.ContainsKey("Assets/Cached/CustomMapped.cs"));
     }
 

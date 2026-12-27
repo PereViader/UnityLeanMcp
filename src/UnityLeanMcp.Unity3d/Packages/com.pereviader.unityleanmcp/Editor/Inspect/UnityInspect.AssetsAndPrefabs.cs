@@ -121,11 +121,15 @@ namespace UnityLeanMcp
 
             try
             {
-                string clean = nameOrPath.Trim().Replace('\\', '/');
+                string clean = NormalizeProjectRelativePath(nameOrPath);
+                if (string.IsNullOrEmpty(clean))
+                {
+                    return "(Missing asset name or path)";
+                }
+
                 string targetPath = clean;
 
-                if (!clean.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) &&
-                    !clean.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
+                if (!IsExplicitProjectPath(clean))
                 {
                     string[] guids = AssetDatabase.FindAssets(clean);
                     string foundPath = FindFirstValidAssetPath(guids);
@@ -223,19 +227,16 @@ namespace UnityLeanMcp
                 return false;
             }
 
-            string clean = inputPath.Trim().Replace('\\', '/');
-            while (clean.StartsWith("./", StringComparison.Ordinal))
+            string clean = NormalizeProjectRelativePath(inputPath);
+            if (string.IsNullOrEmpty(clean))
             {
-                clean = clean.Substring(2);
-            }
-            while (clean.StartsWith("/", StringComparison.Ordinal) && clean.Length > 1)
-            {
-                clean = clean.TrimStart('/');
+                targetPath = null;
+                error = missingDiagnostic;
+                return false;
             }
 
             targetPath = clean;
-            if (!clean.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) &&
-                !clean.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
+            if (!IsExplicitProjectPath(clean))
             {
                 string[] guids = null;
                 try
@@ -275,6 +276,14 @@ namespace UnityLeanMcp
 
             error = null;
             return true;
+        }
+
+        private static bool IsExplicitProjectPath(string normalizedPath)
+        {
+            return string.Equals(normalizedPath, "Assets", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(normalizedPath, "Packages", StringComparison.OrdinalIgnoreCase) ||
+                   normalizedPath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) ||
+                   normalizedPath.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -344,15 +353,9 @@ namespace UnityLeanMcp
                 return error;
             }
 
-            string folder = string.IsNullOrWhiteSpace(searchFolder) ? "Assets" : searchFolder.Trim().Replace('\\', '/');
-            while (folder.StartsWith("./", StringComparison.Ordinal))
-            {
-                folder = folder.Substring(2);
-            }
-            while (folder.EndsWith("/", StringComparison.Ordinal) && folder.Length > 1)
-            {
-                folder = folder.Substring(0, folder.Length - 1);
-            }
+            string folder = string.IsNullOrWhiteSpace(searchFolder)
+                ? "Assets"
+                : NormalizeProjectRelativePath(searchFolder);
 
             bool isValidFolder = false;
             try
