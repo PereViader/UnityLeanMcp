@@ -169,12 +169,6 @@ public class UnityClient : IUnityClient, IDisposable
     private Task CancelOperationAsync(string opId, string kind, CancellationToken cancellationToken = default) =>
         _operationPoller.CancelOperationAsync(opId, kind, cancellationToken);
 
-    public Task<UnityRefreshResult> RefreshAsync(bool isRecompile, CancellationToken cancellationToken) =>
-        RefreshAsync(isRecompile, null, cancellationToken);
-
-    public Task<UnityRefreshResult> RefreshAsync(CancellationToken cancellationToken) =>
-        RefreshAsync(false, null, cancellationToken);
-
     /// <summary>
     /// Refreshes AssetDatabase, waits for compilation, and returns diagnostics.
     /// If isRecompile is true, triggers clean script recompilation.
@@ -311,9 +305,6 @@ public class UnityClient : IUnityClient, IDisposable
 
         return await PollOperationUntilTerminalAsync(spec, cancellationToken);
     }
-
-    public Task<UnityEvalResult> EvalAsync(string code, CancellationToken cancellationToken) =>
-        EvalAsync(code, null, cancellationToken);
 
     /// <summary>
     /// Evaluates dynamic C# snippet in-memory against active Editor/Play Mode.
@@ -806,9 +797,6 @@ public class UnityClient : IUnityClient, IDisposable
             command,
             timeoutSeconds,
             cancellationToken);
-
-    public Task<CoverageResult> GetCoverageAsync(string[] paths, CancellationToken cancellationToken) =>
-        GetCoverageAsync(paths, null, cancellationToken);
 
     public virtual async Task<CoverageResult> GetCoverageAsync(
         string[] paths,

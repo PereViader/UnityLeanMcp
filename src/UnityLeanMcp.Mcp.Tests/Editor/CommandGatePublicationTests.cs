@@ -756,8 +756,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Equal(OperationStatus.Cancelled, document.RootElement.GetProperty("resultState").GetString());
         Assert.False(document.RootElement.GetProperty("success").GetBoolean());
         var parsed = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunResult>(published)!;
-        Assert.Equal("cancelled-run", parsed.OperationId);
-        Assert.True(parsed.Interrupted);
+        Assert.Equal("cancelled-run", parsed.runId);
+        Assert.Equal(OperationStatus.Cancelled, parsed.resultState);
         Assert.Null(UnityCommandGate.ReadSnapshot());
     }
 

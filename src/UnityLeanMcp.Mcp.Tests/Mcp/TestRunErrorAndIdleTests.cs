@@ -339,7 +339,7 @@ public class TestRunErrorAndIdleTests
             return null;
         });
 
-        var result = await server.Client.EvalAsync("return 1 + 1;", cts.Token);
+        var result = await server.Client.EvalAsync("return 1 + 1;", cancellationToken: cts.Token);
 
         Assert.False(result.Success);
         Assert.Contains("no longer recognized by the Editor (Editor is idle)", result.Message);
@@ -370,7 +370,7 @@ public class TestRunErrorAndIdleTests
             return null;
         });
 
-        var result = await server.Client.EvalAsync("return 1 + 1;", cts.Token);
+        var result = await server.Client.EvalAsync("return 1 + 1;", cancellationToken: cts.Token);
 
         Assert.True(result.Success);
         Assert.Equal("42", result.Payload);
@@ -395,7 +395,7 @@ public class TestRunErrorAndIdleTests
             return null;
         });
 
-        var result = await server.Client.EvalAsync("return 1 + 1;", cts.Token);
+        var result = await server.Client.EvalAsync("return 1 + 1;", cancellationToken: cts.Token);
 
         Assert.False(result.Success);
         Assert.False(evalInvoked, "EVAL should not be invoked when pre-refresh compilation fails.");
@@ -415,7 +415,7 @@ public class TestRunErrorAndIdleTests
             return null;
         });
 
-        var result = await server.Client.EvalAsync("return x;", cts.Token);
+        var result = await server.Client.EvalAsync("return x;", cancellationToken: cts.Token);
 
         Assert.False(result.Success);
         Assert.DoesNotContain("FAILURE", result.Message);
@@ -444,7 +444,7 @@ public class TestRunErrorAndIdleTests
             return null;
         });
 
-        var result = await server.Client.EvalAsync("return 1;", cts.Token);
+        var result = await server.Client.EvalAsync("return 1;", cancellationToken: cts.Token);
 
         Assert.False(result.Success);
         Assert.DoesNotContain("ERROR:", result.Message);
