@@ -328,7 +328,7 @@ public partial class UnityProcessManager
                 return CommandLineTargetsProject(commandLine, proc.Id);
             }
 
-            return checkIsLocked() || RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+            return checkIsLocked();
         }
         catch
         {
