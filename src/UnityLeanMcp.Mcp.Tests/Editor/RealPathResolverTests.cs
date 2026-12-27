@@ -186,7 +186,8 @@ public sealed class GetCoverageHandlerContainmentTests : IDisposable
     public void Handle_RejectsTraversalAndExternalPathsAsNonExistent()
     {
         string escapedExternal = _externalFile.Replace("\\", "\\\\");
-        string payload = $"{{\"paths\":[\"../Other/Secret.cs\",\"/../Other/Secret.cs\",\"{escapedExternal}\"]}}";
+        string jsonPayload = $"{{\"paths\":[\"../Other/Secret.cs\",\"/../Other/Secret.cs\",\"{escapedExternal}\"]}}";
+        string payload = ProtocolCodec.EscapeLine(jsonPayload);
 
         using var stream = new MemoryStream();
         using var writer = new StreamWriter(stream) { AutoFlush = true };
