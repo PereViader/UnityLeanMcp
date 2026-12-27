@@ -1642,6 +1642,78 @@ public sealed class CommandGatePublicationTests : IDisposable
     }
 
     [Theory]
+    [InlineData("OnError", 0)]
+    [InlineData("OnError", 1)]
+    [InlineData("OnRunCancelled", 0)]
+    [InlineData("OnRunCancelled", 1)]
+    [InlineData("OnRunInterrupted", 0)]
+    [InlineData("OnRunInterrupted", 1)]
+    [InlineData("OnInfrastructureFailure", 0)]
+    [InlineData("OnInfrastructureFailure", 1)]
+    public void MyTestCallbacks_ErrorCallbacksPreserveRestoredFailCountAcrossReload(string callbackKind, int postReloadFailures)
+    {
+        string runId = $"op-reload-failcount-{callbackKind}-{postReloadFailures}";
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
+        var state = new UnityLeanMcp.UnityTestRunState
+        {
+            runId = runId,
+            status = OperationStatus.Running,
+            totalTests = 6,
+            completedTests = 4,
+            passCount = 1,
+            failCount = 2,
+            skipCount = 1
+        };
+        Directory.CreateDirectory(Path.GetDirectoryName(UnityLeanMcpPaths.TestRunningFile)!);
+        File.WriteAllText(UnityLeanMcpPaths.TestRunningFile, UnityEngine.JsonUtility.ToJson(state));
+        RunTestsHandler.ClearCachedRunState();
+
+        // Simulate a recreated callback after domain reload: BindRun restores m_FailCount (2),
+        // while the in-memory m_FailedTests list starts empty.
+        var recovered = new MyTestCallbacks();
+        recovered.BindRun(runId);
+
+        for (int i = 0; i < postReloadFailures; i++)
+        {
+            recovered.TestFinished(new StubTestResultAdaptor
+            {
+                Name = $"PostReloadFail{i}",
+                FullName = $"Suite.PostReloadFail{i}",
+                TestStatus = UnityEditor.TestTools.TestRunner.Api.TestStatus.Failed,
+                Message = "assertion failed"
+            });
+        }
+
+        switch (callbackKind)
+        {
+            case "OnError":
+                recovered.OnError("Runner error after reload");
+                break;
+            case "OnRunCancelled":
+                recovered.OnRunCancelled("Cancelled after reload");
+                break;
+            case "OnRunInterrupted":
+                recovered.OnRunInterrupted("Interrupted after reload");
+                break;
+            case "OnInfrastructureFailure":
+                recovered.OnInfrastructureFailure("Infrastructure failure after reload");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(callbackKind), callbackKind, null);
+        }
+
+        string resultPath = UnityLeanMcpPaths.GetTestResultsFile(runId);
+        Assert.True(File.Exists(resultPath));
+        var published = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunResult>(File.ReadAllText(resultPath));
+        Assert.NotNull(published);
+        Assert.False(published!.success);
+        Assert.Equal(2 + postReloadFailures, published.failCount);
+        Assert.Equal(1, published.passCount);
+        Assert.Equal(1, published.skipCount);
+        Assert.Equal(postReloadFailures, published.failedTests.Count);
+    }
+
+    [Theory]
     [InlineData("baseline-preparing")]
     [InlineData("enabling")]
     public void CancelledOrFailedCoveragePreparation_TransitionsToRestoringAndReleasesOwnership(string cancelPhase)
