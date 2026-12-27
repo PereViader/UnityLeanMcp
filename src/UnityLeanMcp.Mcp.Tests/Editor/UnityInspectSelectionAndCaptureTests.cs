@@ -1907,4 +1907,37 @@ public sealed class UnityInspectSelectionAndCaptureTests : IDisposable
         string noMatches = Inspect.FindByComponent("NonExistentComponent");
         Assert.Contains("(No GameObjects with component 'NonExistentComponent' found", noMatches);
     }
+
+    private sealed class TimeoutTypeDelegator : System.Reflection.TypeDelegator
+    {
+        private readonly string _name;
+        private readonly string _fullName;
+
+        public TimeoutTypeDelegator(Type underlyingType, string name, string fullName)
+            : base(underlyingType)
+        {
+            _name = name;
+            _fullName = fullName;
+        }
+
+        public override string Name => _name;
+        public override string? FullName => _fullName;
+        public override Type? BaseType => typeof(object);
+        public override Type[] GetInterfaces() => Array.Empty<Type>();
+    }
+
+    [Fact]
+    public void FindByComponent_MatchesComponentType_HandlesRegexMatchTimeout()
+    {
+        string evilName = new string('a', 40) + "!";
+        var fakeType = new TimeoutTypeDelegator(typeof(MonoBehaviour), evilName, "TestNs." + evilName);
+        var regex = new System.Text.RegularExpressions.Regex(
+            "^(a+)+$",
+            System.Text.RegularExpressions.RegexOptions.None,
+            TimeSpan.FromMilliseconds(10));
+
+        bool matched = Inspect.MatchesComponentType(fakeType, "(a+)+", regex);
+
+        Assert.False(matched);
+    }
 }

@@ -57,6 +57,7 @@ namespace UnityEngine
         public static void Destroy(Object? obj) => DestroyImmediate(obj);
 
         public static Func<Type, object[]>? FindObjectsOfTypeFunc;
+        public static Func<Type, bool, object[]>? FindObjectsOfTypeWithInactiveFunc;
 
         public static T? FindObjectOfType<T>() where T : Object
         {
@@ -69,8 +70,21 @@ namespace UnityEngine
             return FindObjectOfType<T>();
         }
 
-        public static T[] FindObjectsOfType<T>() where T : Object
+        public static T[] FindObjectsOfType<T>() where T : Object => FindObjectsOfType<T>(false);
+
+        public static T[] FindObjectsOfType<T>(bool includeInactive) where T : Object
         {
+            if (FindObjectsOfTypeWithInactiveFunc != null)
+            {
+                var custom = FindObjectsOfTypeWithInactiveFunc(typeof(T), includeInactive);
+                var res = new List<T>();
+                foreach (var obj in custom)
+                {
+                    if (obj is T t) res.Add(t);
+                }
+                return res.ToArray();
+            }
+
             if (FindObjectsOfTypeFunc != null)
             {
                 var custom = FindObjectsOfTypeFunc(typeof(T));
@@ -87,7 +101,7 @@ namespace UnityEngine
                 var res = new List<T>();
                 foreach (var c in Camera.AllCamerasList)
                 {
-                    if (c is T t) res.Add(t);
+                    if (c is T t && (includeInactive || c.gameObject == null || c.gameObject.activeInHierarchy)) res.Add(t);
                 }
                 return res.ToArray();
             }
@@ -97,7 +111,7 @@ namespace UnityEngine
                 var res = new List<T>();
                 foreach (var d in UnityEngine.UIElements.UIDocument.AllUIDocuments)
                 {
-                    if (d is T t && !d._isDestroyed) res.Add(t);
+                    if (d is T t && !d._isDestroyed && (includeInactive || d.gameObject == null || d.gameObject.activeInHierarchy)) res.Add(t);
                 }
                 return res.ToArray();
             }
