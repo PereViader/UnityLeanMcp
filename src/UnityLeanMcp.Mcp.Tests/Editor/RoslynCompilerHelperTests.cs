@@ -514,6 +514,100 @@ public sealed class RoslynCompilerHelperTests
     }
 
     [Fact]
+    public void RoslynSyntaxInspector_WhenRoslynUnsupported_ReturnsFalseEvenWithKeywordsPresent()
+    {
+        string originalContentsPath = UnityEditor.EditorApplication.applicationContentsPath;
+        try
+        {
+            UnityEditor.EditorApplication.applicationContentsPath = Path.Combine(
+                Path.GetTempPath(),
+                "unity_roslyn_unsupported_" + Guid.NewGuid().ToString("N"));
+            UnityLeanMcp.RoslynCompilerHelper.ResetState();
+
+            string snippet = "using System.Text;\nreturn new StringBuilder().Length;";
+            Assert.False(UnityLeanMcp.RoslynCompilerHelper.ExtractUsingDirectives(snippet, out var usings, out var body));
+            Assert.Empty(usings);
+            Assert.Equal(snippet, body);
+            Assert.False(UnityLeanMcp.RoslynCompilerHelper.HasTopLevelValueReturn(snippet));
+            Assert.False(UnityLeanMcp.RoslynCompilerHelper.HasTopLevelValueReturn(snippet, alreadyCleaned: true));
+        }
+        finally
+        {
+            UnityEditor.EditorApplication.applicationContentsPath = originalContentsPath;
+            UnityLeanMcp.RoslynCompilerHelper.ResetState();
+        }
+    }
+
+    [Fact]
+    public void RoslynReflectionHost_FindDescendantNodesMethod_SelectsPredicateOrZeroArgAndRejectsTextSpanOnly()
+    {
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.FindDescendantNodesMethod(null!));
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.FindDescendantNodesMethod(typeof(FakeTextSpanOnlyNode)));
+
+        var withPredicate = UnityLeanMcp.RoslynReflectionHost.FindDescendantNodesMethod(typeof(FakePredicateAndTextSpanNode));
+        Assert.NotNull(withPredicate);
+        var predicateParams = withPredicate!.GetParameters();
+        Assert.Equal(2, predicateParams.Length);
+        Assert.Equal(typeof(Func<FakePredicateAndTextSpanNode, bool>), predicateParams[0].ParameterType);
+        Assert.Equal(typeof(bool), predicateParams[1].ParameterType);
+
+        var withZeroArg = UnityLeanMcp.RoslynReflectionHost.FindDescendantNodesMethod(typeof(FakeZeroArgAndTextSpanNode));
+        Assert.NotNull(withZeroArg);
+        Assert.Empty(withZeroArg!.GetParameters());
+    }
+
+    [Fact]
+    public void RoslynReflectionHost_FindGetRootMethod_SelectsCancellationTokenOrZeroArgAndRejectsOtherOverloads()
+    {
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.FindGetRootMethod(null!));
+        Assert.Null(UnityLeanMcp.RoslynReflectionHost.FindGetRootMethod(typeof(FakeInvalidGetRootTree)));
+
+        var withToken = UnityLeanMcp.RoslynReflectionHost.FindGetRootMethod(typeof(FakeCancellationTokenGetRootTree));
+        Assert.NotNull(withToken);
+        var tokenParams = withToken!.GetParameters();
+        Assert.Single(tokenParams);
+        Assert.Equal(typeof(System.Threading.CancellationToken), tokenParams[0].ParameterType);
+
+        var withZeroArg = UnityLeanMcp.RoslynReflectionHost.FindGetRootMethod(typeof(FakeZeroArgGetRootTree));
+        Assert.NotNull(withZeroArg);
+        Assert.Empty(withZeroArg!.GetParameters());
+    }
+
+    [Fact]
+    public void RoslynReflectionHost_HasRequiredSyntaxMembers_RequiresEverySyntaxMember()
+    {
+        Assert.False(UnityLeanMcp.RoslynReflectionHost.HasRequiredSyntaxMembers(null!));
+
+        var complete = CreateCompleteSyntaxState(omittedField: null);
+        Assert.True(UnityLeanMcp.RoslynReflectionHost.HasRequiredSyntaxMembers(complete));
+
+        string[] requiredFields =
+        {
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.GetRootMethod),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.DescendantNodesMethod),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.SyntaxNodeSpanProperty),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.SyntaxNodeParentProperty),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.TextSpanStartProperty),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.TextSpanLengthProperty),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.UsingDirectiveSyntaxType),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.ReturnStatementSyntaxType),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.MethodDeclarationSyntaxType),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.SimpleLambdaExpressionSyntaxType),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.ParenthesizedLambdaExpressionSyntaxType),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.AnonymousMethodExpressionSyntaxType),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.LocalFunctionStatementSyntaxType),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.ReturnStatementExpressionProperty),
+            nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.MethodDeclarationIdentifierProperty)
+        };
+
+        foreach (var fieldName in requiredFields)
+        {
+            var state = CreateCompleteSyntaxState(omittedField: fieldName);
+            Assert.False(UnityLeanMcp.RoslynReflectionHost.HasRequiredSyntaxMembers(state));
+        }
+    }
+
+    [Fact]
     public void RoslynReflectionHost_ResetState_ClearsCachedTemplatesAndReflectionHandles()
     {
         UnityLeanMcp.RoslynReflectionHost.ResetState();
@@ -702,6 +796,97 @@ public sealed class RoslynCompilerHelperTests
             int count = 42,
             System.Threading.CancellationToken token = default,
             string? label = null) => $"{value}:{count}:{token.IsCancellationRequested}:{label}";
+    }
+
+    private static UnityLeanMcp.RoslynReflectionHost.InitializationState CreateCompleteSyntaxState(string? omittedField)
+    {
+        var state = new UnityLeanMcp.RoslynReflectionHost.InitializationState(string.Empty);
+        var stateType = typeof(UnityLeanMcp.RoslynReflectionHost.InitializationState);
+
+        var values = new Dictionary<string, object>
+        {
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.GetRootMethod)] = UnityLeanMcp.RoslynReflectionHost.FindGetRootMethod(typeof(FakeCancellationTokenGetRootTree))!,
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.DescendantNodesMethod)] = UnityLeanMcp.RoslynReflectionHost.FindDescendantNodesMethod(typeof(FakePredicateAndTextSpanNode))!,
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.SyntaxNodeSpanProperty)] = typeof(FakeSyntaxMemberCarrier).GetProperty(nameof(FakeSyntaxMemberCarrier.Span))!,
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.SyntaxNodeParentProperty)] = typeof(FakeSyntaxMemberCarrier).GetProperty(nameof(FakeSyntaxMemberCarrier.Parent))!,
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.TextSpanStartProperty)] = typeof(FakeTextSpan).GetProperty(nameof(FakeTextSpan.Start))!,
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.TextSpanLengthProperty)] = typeof(FakeTextSpan).GetProperty(nameof(FakeTextSpan.Length))!,
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.UsingDirectiveSyntaxType)] = typeof(object),
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.ReturnStatementSyntaxType)] = typeof(object),
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.MethodDeclarationSyntaxType)] = typeof(object),
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.SimpleLambdaExpressionSyntaxType)] = typeof(object),
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.ParenthesizedLambdaExpressionSyntaxType)] = typeof(object),
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.AnonymousMethodExpressionSyntaxType)] = typeof(object),
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.LocalFunctionStatementSyntaxType)] = typeof(object),
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.ReturnStatementExpressionProperty)] = typeof(FakeSyntaxMemberCarrier).GetProperty(nameof(FakeSyntaxMemberCarrier.Expression))!,
+            [nameof(UnityLeanMcp.RoslynReflectionHost.InitializationState.MethodDeclarationIdentifierProperty)] = typeof(FakeSyntaxMemberCarrier).GetProperty(nameof(FakeSyntaxMemberCarrier.Identifier))!
+        };
+
+        foreach (var entry in values)
+        {
+            if (entry.Key == omittedField)
+            {
+                continue;
+            }
+
+            stateType.GetField(entry.Key)!.SetValue(state, entry.Value);
+        }
+
+        return state;
+    }
+
+    private readonly struct FakeTextSpan
+    {
+        public int Start { get; }
+        public int Length { get; }
+    }
+
+    private sealed class FakeSyntaxMemberCarrier
+    {
+        public FakeTextSpan Span { get; }
+        public object? Parent { get; }
+        public object? Expression { get; }
+        public object? Identifier { get; }
+    }
+
+    private sealed class FakeTextSpanOnlyNode
+    {
+        public System.Collections.Generic.IEnumerable<object> DescendantNodes(FakeTextSpan span, bool descendIntoTrivia) =>
+            Array.Empty<object>();
+    }
+
+    private sealed class FakePredicateAndTextSpanNode
+    {
+        public System.Collections.Generic.IEnumerable<object> DescendantNodes(FakeTextSpan span, bool descendIntoTrivia) =>
+            Array.Empty<object>();
+
+        public System.Collections.Generic.IEnumerable<object> DescendantNodes(Func<FakePredicateAndTextSpanNode, bool>? descendIntoChildren, bool descendIntoTrivia) =>
+            Array.Empty<object>();
+    }
+
+    private sealed class FakeZeroArgAndTextSpanNode
+    {
+        public System.Collections.Generic.IEnumerable<object> DescendantNodes(FakeTextSpan span, bool descendIntoTrivia) =>
+            Array.Empty<object>();
+
+        public System.Collections.Generic.IEnumerable<object> DescendantNodes() =>
+            Array.Empty<object>();
+    }
+
+    private sealed class FakeInvalidGetRootTree
+    {
+        public object GetRoot(int depth) => new object();
+    }
+
+    private sealed class FakeCancellationTokenGetRootTree
+    {
+        public object GetRoot() => new object();
+        public object GetRoot(System.Threading.CancellationToken cancellationToken) => new object();
+    }
+
+    private sealed class FakeZeroArgGetRootTree
+    {
+        public object GetRoot() => new object();
     }
 
     private static int CountOccurrences(string text, string value)

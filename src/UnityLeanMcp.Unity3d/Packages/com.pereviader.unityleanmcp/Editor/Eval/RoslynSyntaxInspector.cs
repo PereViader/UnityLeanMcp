@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
-using System.Threading;
 using UnityEngine;
 
 namespace UnityLeanMcp
@@ -45,14 +44,14 @@ namespace UnityLeanMcp
             {
                 object syntaxTree = ParseSyntaxTree(sourceCode);
                 object root = GetSyntaxTreeRoot(syntaxTree);
-                MethodInfo descMethod = GetDescendantNodesMethod(root);
-                if (descMethod == null)
+                if (root == null)
                 {
                     return false;
                 }
 
-                object[] descArgs = GetDescendantNodesInvokeArgs(descMethod);
-                var nodes = (System.Collections.IEnumerable)descMethod.Invoke(root, descArgs);
+                var nodes = (System.Collections.IEnumerable)RoslynReflectionHost.DescendantNodesMethod.Invoke(
+                    root,
+                    RoslynReflectionHost.DescendantNodesInvokeArgs);
                 if (nodes == null)
                 {
                     return false;
@@ -66,23 +65,15 @@ namespace UnityLeanMcp
 
                 foreach (var node in nodes)
                 {
-                    if (node == null) continue;
-                    Type nodeType = node.GetType();
-                    if (usingDirectiveType != null ? nodeType != usingDirectiveType : nodeType.Name != "UsingDirectiveSyntax") continue;
+                    if (node == null || node.GetType() != usingDirectiveType) continue;
 
-                    if (spanProp == null) spanProp = nodeType.GetProperty("Span");
-                    if (spanProp != null)
+                    object span = spanProp.GetValue(node, null);
+                    int start = (int)startProp.GetValue(span, null);
+                    int length = (int)lengthProp.GetValue(span, null);
+                    string directiveText = node.ToString().Trim();
+                    if (!string.IsNullOrEmpty(directiveText))
                     {
-                        object span = spanProp.GetValue(node, null);
-                        if (startProp == null) startProp = span.GetType().GetProperty("Start");
-                        if (lengthProp == null) lengthProp = span.GetType().GetProperty("Length");
-                        int start = (int)startProp.GetValue(span, null);
-                        int length = (int)lengthProp.GetValue(span, null);
-                        string directiveText = node.ToString().Trim();
-                        if (!string.IsNullOrEmpty(directiveText))
-                        {
-                            spansToRemove.Add((start, length, directiveText));
-                        }
+                        spansToRemove.Add((start, length, directiveText));
                     }
                 }
 
@@ -146,11 +137,11 @@ namespace UnityLeanMcp
 
                 object syntaxTree = ParseSyntaxTree(probeSource);
                 object root = GetSyntaxTreeRoot(syntaxTree);
-                MethodInfo descMethod = GetDescendantNodesMethod(root);
-                if (descMethod == null) return false;
+                if (root == null) return false;
 
-                object[] descArgs = GetDescendantNodesInvokeArgs(descMethod);
-                var nodes = (System.Collections.IEnumerable)descMethod.Invoke(root, descArgs);
+                var nodes = (System.Collections.IEnumerable)RoslynReflectionHost.DescendantNodesMethod.Invoke(
+                    root,
+                    RoslynReflectionHost.DescendantNodesInvokeArgs);
                 if (nodes == null) return false;
 
                 Type returnStmtType = RoslynReflectionHost.ReturnStatementSyntaxType;
@@ -166,21 +157,17 @@ namespace UnityLeanMcp
 
                 foreach (var node in nodes)
                 {
-                    if (node == null) continue;
-                    Type nodeType = node.GetType();
-                    if (returnStmtType != null ? nodeType != returnStmtType : nodeType.Name != "ReturnStatementSyntax") continue;
+                    if (node == null || node.GetType() != returnStmtType) continue;
 
-                    if (parentProp == null) parentProp = nodeType.GetProperty("Parent");
-                    object cur = parentProp != null ? parentProp.GetValue(node, null) : null;
+                    object cur = parentProp.GetValue(node, null);
                     bool inNestedFunction = false;
 
                     while (cur != null)
                     {
                         Type curType = cur.GetType();
-                        if (methodDeclType != null ? curType == methodDeclType : curType.Name == "MethodDeclarationSyntax")
+                        if (curType == methodDeclType)
                         {
-                            if (idProp == null) idProp = curType.GetProperty("Identifier");
-                            var idVal = idProp != null ? idProp.GetValue(cur, null) : null;
+                            var idVal = idProp.GetValue(cur, null);
                             if (idVal != null && idVal.ToString() == probeMethodName)
                             {
                                 break;
@@ -188,7 +175,10 @@ namespace UnityLeanMcp
                             inNestedFunction = true;
                             break;
                         }
-                        if (IsNestedFunctionType(curType, simpleLambdaType, parenLambdaType, anonMethodType, localFuncType))
+                        if (curType == simpleLambdaType ||
+                            curType == parenLambdaType ||
+                            curType == anonMethodType ||
+                            curType == localFuncType)
                         {
                             inNestedFunction = true;
                             break;
@@ -198,8 +188,7 @@ namespace UnityLeanMcp
 
                     if (inNestedFunction) continue;
 
-                    if (exprProp == null) exprProp = nodeType.GetProperty("Expression");
-                    object expr = exprProp != null ? exprProp.GetValue(node, null) : null;
+                    object expr = exprProp.GetValue(node, null);
                     if (expr != null)
                     {
                         return true;
@@ -338,91 +327,7 @@ namespace UnityLeanMcp
         private static object GetSyntaxTreeRoot(object syntaxTree)
         {
             if (syntaxTree == null) return null;
-            MethodInfo getRoot = RoslynReflectionHost.GetRootMethod;
-            if (getRoot != null)
-            {
-                return getRoot.Invoke(syntaxTree, RoslynReflectionHost.GetRootInvokeArgs);
-            }
-
-            MethodInfo getRootMethod = syntaxTree.GetType().GetMethod("GetRoot", new Type[] { typeof(CancellationToken) });
-            if (getRootMethod == null)
-            {
-                foreach (var m in syntaxTree.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
-                {
-                    if (m.Name == "GetRoot" && m.GetParameters().Length <= 1)
-                    {
-                        getRootMethod = m;
-                        break;
-                    }
-                }
-            }
-            if (getRootMethod == null) return null;
-            return getRootMethod.GetParameters().Length == 0
-                ? getRootMethod.Invoke(syntaxTree, null)
-                : getRootMethod.Invoke(syntaxTree, new object[] { default(CancellationToken) });
-        }
-
-        private static MethodInfo GetDescendantNodesMethod(object root)
-        {
-            if (root == null) return null;
-            if (RoslynReflectionHost.DescendantNodesMethod != null)
-            {
-                return RoslynReflectionHost.DescendantNodesMethod;
-            }
-
-            MethodInfo descMethod = null;
-            foreach (var m in root.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
-            {
-                if (m.Name == "DescendantNodes" && m.GetParameters().Length == 2)
-                {
-                    descMethod = m;
-                    break;
-                }
-            }
-            if (descMethod == null)
-            {
-                foreach (var m in root.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
-                {
-                    if (m.Name == "DescendantNodes" && m.GetParameters().Length == 0)
-                    {
-                        descMethod = m;
-                        break;
-                    }
-                }
-            }
-            return descMethod;
-        }
-
-        private static object[] GetDescendantNodesInvokeArgs(MethodInfo descMethod)
-        {
-            if (ReferenceEquals(descMethod, RoslynReflectionHost.DescendantNodesMethod))
-            {
-                return RoslynReflectionHost.DescendantNodesInvokeArgs;
-            }
-
-            return descMethod.GetParameters().Length == 2 ? new object[] { null, false } : null;
-        }
-
-        private static bool IsNestedFunctionType(
-            Type curType,
-            Type simpleLambdaType,
-            Type parenLambdaType,
-            Type anonMethodType,
-            Type localFuncType)
-        {
-            if (simpleLambdaType != null && parenLambdaType != null && anonMethodType != null && localFuncType != null)
-            {
-                return curType == simpleLambdaType ||
-                    curType == parenLambdaType ||
-                    curType == anonMethodType ||
-                    curType == localFuncType;
-            }
-
-            string pName = curType.Name;
-            return pName == "SimpleLambdaExpressionSyntax" ||
-                pName == "ParenthesizedLambdaExpressionSyntax" ||
-                pName == "AnonymousMethodExpressionSyntax" ||
-                pName == "LocalFunctionStatementSyntax";
+            return RoslynReflectionHost.GetRootMethod.Invoke(syntaxTree, RoslynReflectionHost.GetRootInvokeArgs);
         }
 
         private static string StripDirectiveComments(string text)
