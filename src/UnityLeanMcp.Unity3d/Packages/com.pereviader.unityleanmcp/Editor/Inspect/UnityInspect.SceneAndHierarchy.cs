@@ -679,8 +679,15 @@ namespace UnityLeanMcp
 
             if (wildcardRegex != null)
             {
-                return (!string.IsNullOrEmpty(shortName) && wildcardRegex.IsMatch(shortName)) ||
-                       (!string.IsNullOrEmpty(fullName) && wildcardRegex.IsMatch(fullName));
+                try
+                {
+                    return (!string.IsNullOrEmpty(shortName) && wildcardRegex.IsMatch(shortName)) ||
+                           (!string.IsNullOrEmpty(fullName) && wildcardRegex.IsMatch(fullName));
+                }
+                catch (RegexMatchTimeoutException)
+                {
+                    return false;
+                }
             }
 
             return string.Equals(shortName, query, StringComparison.OrdinalIgnoreCase) ||

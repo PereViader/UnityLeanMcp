@@ -71,16 +71,8 @@ namespace UnityLeanMcp
         public string currentTestName;
     }
 
-    public interface IOperationResult
-    {
-        string OperationId { get; set; }
-        bool Success { get; set; }
-        bool Interrupted { get; set; }
-        string Message { get; set; }
-    }
-
     [Serializable]
-    public class UnityTestRunResult : IOperationResult
+    public class UnityTestRunResult
     {
         public string runId;
         public bool success;
@@ -92,27 +84,6 @@ namespace UnityLeanMcp
         public string coverageStatus;
         public string coverageMessage;
         public List<FailedTestInfo> failedTests;
-
-        public string OperationId { get => runId; set => runId = value; }
-        public bool Success { get => success; set => success = value; }
-        public bool Interrupted
-        {
-            get => string.Equals(resultState, "Interrupted", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(resultState, "Cancelled", StringComparison.OrdinalIgnoreCase);
-            set
-            {
-                if (value)
-                {
-                    resultState = "Interrupted";
-                }
-                else if (string.Equals(resultState, "Interrupted", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(resultState, "Cancelled", StringComparison.OrdinalIgnoreCase))
-                {
-                    resultState = success ? "Passed" : (failCount > 0 ? "Failed" : "");
-                }
-            }
-        }
-        public string Message { get => message; set => message = value; }
     }
 
     [Serializable]
@@ -124,21 +95,16 @@ namespace UnityLeanMcp
     }
 
     [Serializable]
-    public class UnityRefreshResult : IOperationResult
+    public class UnityRefreshResult
     {
         public string operationId;
         public bool success;
         public bool interrupted;
         public string message;
-
-        public string OperationId { get => operationId; set => operationId = value; }
-        public bool Success { get => success; set => success = value; }
-        public bool Interrupted { get => interrupted; set => interrupted = value; }
-        public string Message { get => message; set => message = value; }
     }
 
     [Serializable]
-    public class UnityOperationResult : IOperationResult
+    public class UnityOperationResult
     {
         public string operationId;
         public string runId;
@@ -149,11 +115,6 @@ namespace UnityLeanMcp
         public double duration;
         public string payload;
         public List<ConsoleLogEntry> logs;
-
-        public string OperationId { get => operationId; set => operationId = value; }
-        public bool Success { get => success; set => success = value; }
-        public bool Interrupted { get => interrupted; set => interrupted = value; }
-        public string Message { get => message; set => message = value; }
     }
 
     [Serializable]

@@ -74,24 +74,35 @@ public class UnitySocketTransport : IUnitySocketTransport
         return response == "PONG";
     }
 
-    internal static async Task<string?> SendCommandWithCachedPortAsync(
+    internal static Task<string?> SendCommandWithCachedPortAsync(
         IUnityProcessManager processManager,
         IUnitySocketTransport socketTransport,
         string projectRoot,
         string command,
         int timeoutSeconds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        ExecuteWithCachedPortAsync(
+            processManager,
+            port => socketTransport.SendCommandAsync(port, projectRoot, command, timeoutSeconds, cancellationToken),
+            static response => response == null,
+            defaultResult: null);
+
+    internal static async Task<TResult> ExecuteWithCachedPortAsync<TResult>(
+        IUnityProcessManager processManager,
+        Func<int, Task<TResult>> operation,
+        Func<TResult, bool> shouldRetry,
+        TResult defaultResult)
     {
         int port = processManager.ReadPortFile();
         if (port <= 0 || port > 65535)
         {
-            return null;
+            return defaultResult;
         }
 
-        string? response;
+        TResult result;
         try
         {
-            response = await socketTransport.SendCommandAsync(port, projectRoot, command, timeoutSeconds, cancellationToken);
+            result = await operation(port);
         }
         catch (Exception ex) when (ex is IOException or SocketException)
         {
@@ -99,9 +110,9 @@ public class UnitySocketTransport : IUnitySocketTransport
             throw;
         }
 
-        if (response != null)
+        if (!shouldRetry(result))
         {
-            return response;
+            return result;
         }
 
         processManager.InvalidatePortCache(port);
@@ -112,12 +123,12 @@ public class UnitySocketTransport : IUnitySocketTransport
             {
                 processManager.InvalidatePortCache(refreshedPort);
             }
-            return null;
+            return result;
         }
 
         try
         {
-            response = await socketTransport.SendCommandAsync(refreshedPort, projectRoot, command, timeoutSeconds, cancellationToken);
+            result = await operation(refreshedPort);
         }
         catch (Exception ex) when (ex is IOException or SocketException)
         {
@@ -125,11 +136,11 @@ public class UnitySocketTransport : IUnitySocketTransport
             throw;
         }
 
-        if (response == null)
+        if (shouldRetry(result))
         {
             processManager.InvalidatePortCache(refreshedPort);
         }
 
-        return response;
+        return result;
     }
 }

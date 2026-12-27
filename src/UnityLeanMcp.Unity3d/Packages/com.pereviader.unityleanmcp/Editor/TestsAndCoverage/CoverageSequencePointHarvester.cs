@@ -267,17 +267,6 @@ namespace UnityLeanMcp
             }
         }
 
-        internal static void ProcessType(
-            Type type, string projectRoot,
-            Dictionary<string, List<CoveredSequencePoint>> pointsByFile,
-            HashSet<Type> visitedTypes, Dictionary<string, string> normalizedPathCache = null)
-        {
-            normalizedPathCache ??= new Dictionary<string, string>(StringComparer.Ordinal);
-            var methods = GetAllMethodsAndConstructorsRecursive(type, visitedTypes);
-            for (int i = 0; i < methods.Count; i++)
-                ProcessMethod(methods[i], projectRoot, pointsByFile, normalizedPathCache);
-        }
-
         internal static void ProcessMethod(
             MethodBase method, string projectRoot,
             Dictionary<string, List<CoveredSequencePoint>> pointsByFile,

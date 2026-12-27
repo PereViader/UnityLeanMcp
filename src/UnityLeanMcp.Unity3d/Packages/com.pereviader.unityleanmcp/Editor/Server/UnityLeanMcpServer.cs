@@ -147,7 +147,6 @@ namespace UnityLeanMcp
             UnityLeanMcpCompilationTracker.WriteActiveErrorsToFile();
             RunTestsHandler.MarkTransportInterruption(OperationStatus.Reloading);
             RunTestsHandler.StopTestRunnerCleanupDrain();
-            EditorWakeUpScheduler.Shutdown();
             StopServer();
         }
 
@@ -155,7 +154,6 @@ namespace UnityLeanMcp
         {
             PlayModeStateTracker.UnsubscribeAndReset();
             RunTestsHandler.StopTestRunnerCleanupDrain();
-            EditorWakeUpScheduler.Shutdown();
             StopServer();
         }
 
@@ -644,7 +642,7 @@ namespace UnityLeanMcp
                     if (!IsShuttingDown())
                     {
                         LogUnexpectedException("client request", e);
-                        try { writer.WriteLine($"ERROR: {e.Message}"); } catch { }
+                        try { writer.WriteLine($"ERROR: {ProtocolCodec.EscapeLine(e.Message)}"); } catch { }
                     }
                 }
             }

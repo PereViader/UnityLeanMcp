@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -163,14 +164,29 @@ internal sealed class FileUnityProcessIdentityStore : IUnityProcessIdentityStore
 
     internal static string? TryGetProcessPath(Process process)
     {
+        int processId;
+        try
+        {
+            processId = process.Id;
+        }
+        catch
+        {
+            return null;
+        }
+
         for (int i = 0; i < 5; i++)
         {
+            bool accessDenied = false;
             try
             {
                 if (process.MainModule?.FileName is { Length: > 0 } fileName)
                 {
                     return fileName;
                 }
+            }
+            catch (Exception ex) when (IsAccessDenied(ex))
+            {
+                accessDenied = true;
             }
             catch
             {
@@ -180,43 +196,59 @@ internal sealed class FileUnityProcessIdentityStore : IUnityProcessIdentityStore
             {
                 try
                 {
-                    string exeSymlink = $"/proc/{process.Id}/exe";
+                    string exeSymlink = $"/proc/{processId}/exe";
                     var target = File.ResolveLinkTarget(exeSymlink, returnFinalTarget: true);
                     if (target != null && !string.IsNullOrWhiteSpace(target.FullName))
                     {
                         return target.FullName;
                     }
                 }
+                catch (UnauthorizedAccessException)
+                {
+                    accessDenied = true;
+                }
                 catch
                 {
                 }
 
-                try
+                if (UnityProcessCommandLineReader.TryReadLinux(processId, out string cmdline))
                 {
-                    string cmdlinePath = $"/proc/{process.Id}/cmdline";
-                    if (File.Exists(cmdlinePath))
+                    string[] tokens = cmdline.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+                    if (tokens.Length > 0 && !string.IsNullOrWhiteSpace(tokens[0]))
                     {
-                        string cmdline = File.ReadAllText(cmdlinePath);
-                        string[] tokens = cmdline.Split('\0', StringSplitOptions.RemoveEmptyEntries);
-                        if (tokens.Length > 0 && !string.IsNullOrWhiteSpace(tokens[0]))
-                        {
-                            return tokens[0];
-                        }
+                        return tokens[0];
                     }
                 }
-                catch
-                {
-                }
             }
 
-            if (i < 4 && !process.HasExited)
+            if (accessDenied || i >= 4)
             {
-                Thread.Sleep(20);
+                break;
             }
+
+            try
+            {
+                if (process.HasExited)
+                {
+                    break;
+                }
+            }
+            catch
+            {
+                break;
+            }
+
+            Thread.Sleep(20);
         }
 
         return null;
     }
+
+    internal static bool IsAccessDenied(Exception ex) =>
+        ex is UnauthorizedAccessException ||
+        (ex is Win32Exception w32 &&
+         ((RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && w32.NativeErrorCode == 5) ||
+          (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && (w32.NativeErrorCode == 1 || w32.NativeErrorCode == 13))));
 
     internal static Func<string, string?>? CustomLinkResolver
     {
@@ -233,22 +265,17 @@ internal sealed class FileUnityProcessIdentityStore : IUnityProcessIdentityStore
 
         try
         {
-            StringComparison comparison = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ||
-                                          RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
-                ? StringComparison.OrdinalIgnoreCase
-                : StringComparison.Ordinal;
+            string fullLeft = Path.GetFullPath(left);
+            string fullRight = Path.GetFullPath(right);
 
-            string fullLeft = Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string fullRight = Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-            if (string.Equals(fullLeft, fullRight, comparison))
+            if (UnityLeanMcp.RealPathResolver.PathsEqual(fullLeft, fullRight))
             {
                 return true;
             }
 
             string resolvedLeft = ResolveRealPath(fullLeft);
             string resolvedRight = ResolveRealPath(fullRight);
-            return string.Equals(resolvedLeft, resolvedRight, comparison);
+            return UnityLeanMcp.RealPathResolver.PathsEqual(resolvedLeft, resolvedRight);
         }
         catch
         {

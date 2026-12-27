@@ -160,76 +160,30 @@ internal partial class Program
 
         for (int i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
-            if (arg == "--workspace" || arg == "-w")
+            if (!TryParseOptionValue(args, ref i, "--workspace", "-w", "workspace root path", out bool matchedWorkspace, out string? workspaceValue, out errorMessage))
             {
-                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
-                {
-                    errorMessage = $"Option '{arg}' requires a non-empty workspace root path.";
-                    return false;
-                }
-
-                cliWorkspacePath = args[++i];
-            }
-            else if (arg.StartsWith("--workspace=", StringComparison.Ordinal))
-            {
-                string value = arg.Substring("--workspace=".Length);
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    errorMessage = "Option '--workspace=' requires a non-empty workspace root path.";
-                    return false;
-                }
-
-                cliWorkspacePath = value;
-            }
-            else if (arg.StartsWith("-w=", StringComparison.Ordinal))
-            {
-                string value = arg.Substring("-w=".Length);
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    errorMessage = "Option '-w=' requires a non-empty workspace root path.";
-                    return false;
-                }
-
-                cliWorkspacePath = value;
-            }
-            else if (arg == "--project" || arg == "-p")
-            {
-                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
-                {
-                    errorMessage = $"Option '{arg}' requires a non-empty Unity project root path.";
-                    return false;
-                }
-
-                cliProjectPath = args[++i];
-            }
-            else if (arg.StartsWith("--project=", StringComparison.Ordinal))
-            {
-                string value = arg.Substring("--project=".Length);
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    errorMessage = "Option '--project=' requires a non-empty Unity project root path.";
-                    return false;
-                }
-
-                cliProjectPath = value;
-            }
-            else if (arg.StartsWith("-p=", StringComparison.Ordinal))
-            {
-                string value = arg.Substring("-p=".Length);
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    errorMessage = "Option '-p=' requires a non-empty Unity project root path.";
-                    return false;
-                }
-
-                cliProjectPath = value;
-            }
-            else
-            {
-                errorMessage = $"Unknown option or argument '{arg}'. Run 'UnityLeanMcp.Mcp install --help' for usage.";
                 return false;
             }
+
+            if (matchedWorkspace)
+            {
+                cliWorkspacePath = workspaceValue;
+                continue;
+            }
+
+            if (!TryParseOptionValue(args, ref i, "--project", "-p", "Unity project root path", out bool matchedProject, out string? projectValue, out errorMessage))
+            {
+                return false;
+            }
+
+            if (matchedProject)
+            {
+                cliProjectPath = projectValue;
+                continue;
+            }
+
+            errorMessage = $"Unknown option or argument '{args[i]}'. Run 'UnityLeanMcp.Mcp install --help' for usage.";
+            return false;
         }
 
         string rawWorkspace = cliWorkspacePath ?? workingDirectory;
@@ -251,36 +205,15 @@ internal partial class Program
         }
 
         string rawProject = cliProjectPath ?? fullWorkspace;
-        string fullProject;
-        try
+        string missingSubdirsHint = cliProjectPath == null
+            ? " Pass '--project <path>' if the Unity project is in a subdirectory."
+            : string.Empty;
+        if (!TryValidateUnityProjectRoot(rawProject, missingSubdirsHint, out resolvedProjectRoot, out errorMessage))
         {
-            fullProject = Path.GetFullPath(rawProject.Trim());
-        }
-        catch (Exception ex)
-        {
-            errorMessage = $"Invalid Unity project root path '{rawProject}': {ex.Message}";
-            return false;
-        }
-
-        if (!Directory.Exists(fullProject))
-        {
-            errorMessage = $"Unity project root directory does not exist: '{fullProject}'.";
-            return false;
-        }
-
-        string assetsDir = Path.Combine(fullProject, "Assets");
-        string projectSettingsDir = Path.Combine(fullProject, "ProjectSettings");
-        if (!Directory.Exists(assetsDir) || !Directory.Exists(projectSettingsDir))
-        {
-            string hint = cliProjectPath == null
-                ? " Pass '--project <path>' if the Unity project is in a subdirectory."
-                : string.Empty;
-            errorMessage = $"Directory '{fullProject}' is not a valid Unity project root (expected both 'Assets' and 'ProjectSettings' subdirectories).{hint}";
             return false;
         }
 
         resolvedWorkspaceRoot = fullWorkspace;
-        resolvedProjectRoot = fullProject;
         return true;
     }
 
@@ -298,41 +231,15 @@ internal partial class Program
 
         for (int i = 0; i < args.Length; i++)
         {
-            string arg = args[i];
-            if (arg == "--project" || arg == "-p")
+            if (!TryParseOptionValue(args, ref i, "--project", "-p", "Unity project root path", out bool matchedProject, out string? projectValue, out errorMessage))
             {
-                hasProjectFlag = true;
-                if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
-                {
-                    errorMessage = $"Option '{arg}' requires a non-empty Unity project root path.";
-                    return false;
-                }
-
-                cliProjectPath = args[++i];
+                return false;
             }
-            else if (arg.StartsWith("--project=", StringComparison.Ordinal))
+
+            if (matchedProject)
             {
                 hasProjectFlag = true;
-                string value = arg.Substring("--project=".Length);
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    errorMessage = "Option '--project=' requires a non-empty Unity project root path.";
-                    return false;
-                }
-
-                cliProjectPath = value;
-            }
-            else if (arg.StartsWith("-p=", StringComparison.Ordinal))
-            {
-                hasProjectFlag = true;
-                string value = arg.Substring("-p=".Length);
-                if (string.IsNullOrWhiteSpace(value))
-                {
-                    errorMessage = "Option '-p=' requires a non-empty Unity project root path.";
-                    return false;
-                }
-
-                cliProjectPath = value;
+                cliProjectPath = projectValue;
             }
         }
 
@@ -343,32 +250,97 @@ internal partial class Program
             return false;
         }
 
-        string fullPath;
+        return TryValidateUnityProjectRoot(projectPath, missingSubdirsHint: string.Empty, out resolvedProjectRoot, out errorMessage);
+    }
+
+    private static bool TryParseOptionValue(
+        string[] args,
+        ref int index,
+        string longName,
+        string shortName,
+        string valueDescription,
+        out bool matched,
+        out string? value,
+        out string? errorMessage)
+    {
+        matched = false;
+        value = null;
+        errorMessage = null;
+
+        string arg = args[index];
+        if (arg == longName || arg == shortName)
+        {
+            matched = true;
+            if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[index + 1]))
+            {
+                errorMessage = $"Option '{arg}' requires a non-empty {valueDescription}.";
+                return false;
+            }
+
+            value = args[++index];
+            return true;
+        }
+
+        string longPrefix = longName + "=";
+        string shortPrefix = shortName + "=";
+        string? matchedPrefix = arg.StartsWith(longPrefix, StringComparison.Ordinal)
+            ? longPrefix
+            : arg.StartsWith(shortPrefix, StringComparison.Ordinal)
+                ? shortPrefix
+                : null;
+
+        if (matchedPrefix == null)
+        {
+            return true;
+        }
+
+        matched = true;
+        string inlineValue = arg.Substring(matchedPrefix.Length);
+        if (string.IsNullOrWhiteSpace(inlineValue))
+        {
+            errorMessage = $"Option '{matchedPrefix}' requires a non-empty {valueDescription}.";
+            return false;
+        }
+
+        value = inlineValue;
+        return true;
+    }
+
+    private static bool TryValidateUnityProjectRoot(
+        string rawProjectPath,
+        string missingSubdirsHint,
+        out string? resolvedProjectRoot,
+        out string? errorMessage)
+    {
+        resolvedProjectRoot = null;
+        errorMessage = null;
+
+        string fullProject;
         try
         {
-            fullPath = Path.GetFullPath(projectPath.Trim());
+            fullProject = Path.GetFullPath(rawProjectPath.Trim());
         }
         catch (Exception ex)
         {
-            errorMessage = $"Invalid Unity project root path '{projectPath}': {ex.Message}";
+            errorMessage = $"Invalid Unity project root path '{rawProjectPath}': {ex.Message}";
             return false;
         }
 
-        if (!Directory.Exists(fullPath))
+        if (!Directory.Exists(fullProject))
         {
-            errorMessage = $"Unity project root directory does not exist: '{fullPath}'.";
+            errorMessage = $"Unity project root directory does not exist: '{fullProject}'.";
             return false;
         }
 
-        string assetsDir = Path.Combine(fullPath, "Assets");
-        string projectSettingsDir = Path.Combine(fullPath, "ProjectSettings");
+        string assetsDir = Path.Combine(fullProject, "Assets");
+        string projectSettingsDir = Path.Combine(fullProject, "ProjectSettings");
         if (!Directory.Exists(assetsDir) || !Directory.Exists(projectSettingsDir))
         {
-            errorMessage = $"Directory '{fullPath}' is not a valid Unity project root (expected both 'Assets' and 'ProjectSettings' subdirectories).";
+            errorMessage = $"Directory '{fullProject}' is not a valid Unity project root (expected both 'Assets' and 'ProjectSettings' subdirectories).{missingSubdirsHint}";
             return false;
         }
 
-        resolvedProjectRoot = fullPath;
+        resolvedProjectRoot = fullProject;
         return true;
     }
 }

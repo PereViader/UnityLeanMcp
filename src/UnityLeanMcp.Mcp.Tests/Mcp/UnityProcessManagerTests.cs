@@ -1666,6 +1666,131 @@ public class UnityProcessManagerTests
         }
     }
 
+    [Theory]
+    [InlineData("1234", true, 1234)]
+    [InlineData("0456", true, 456)]
+    [InlineData("9999", true, 9999)]
+    [InlineData("0000", false, 0)]
+    [InlineData("12345", true, 12345)]
+    [InlineData("", false, 0)]
+    public void TryReadLockFilePid_ParsesAsciiPidCorrectly(string content, bool expectedSuccess, int expectedPid)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_lock_ascii_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string lockFilePath = Path.Combine(tempDir, "UnityLockfile");
+
+        try
+        {
+            File.WriteAllBytes(lockFilePath, Encoding.ASCII.GetBytes(content));
+
+            bool success = UnityProcessManager.TryReadLockFilePid(lockFilePath, out int lockPid);
+
+            Assert.Equal(expectedSuccess, success);
+            Assert.Equal(expectedPid, lockPid);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(1234, true)]
+    [InlineData(12345, true)] // Little-endian bytes start with ASCII '9', '0' (0x39, 0x30, 0x00, 0x00).
+    [InlineData(123456, true)]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    public void TryReadLockFilePid_ParsesFourByteBinaryPidCorrectly(int binaryPid, bool expectedSuccess)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_lock_binary_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string lockFilePath = Path.Combine(tempDir, "UnityLockfile");
+
+        try
+        {
+            File.WriteAllBytes(lockFilePath, BitConverter.GetBytes(binaryPid));
+
+            bool success = UnityProcessManager.TryReadLockFilePid(lockFilePath, out int lockPid);
+
+            Assert.Equal(expectedSuccess, success);
+            Assert.Equal(binaryPid, lockPid);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void IsUnityRunning_UnlockedStaleLockfileWithUninspectableUnityProcessReturnsFalse()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_stale_lock_" + Guid.NewGuid().ToString("N"));
+        string tempSubDir = Path.Combine(tempDir, "Temp");
+        Directory.CreateDirectory(tempSubDir);
+
+        using var candidate = StartDummyProcess();
+        string lockFilePath = Path.Combine(tempSubDir, "UnityLockfile");
+
+        try
+        {
+            // Pad so the file length is never 4 bytes (which TryReadLockFilePid treats as raw Int32).
+            File.WriteAllText(lockFilePath, $"    {candidate.Id}\n");
+
+            var procManager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance)
+            {
+                ProcessProvider = () => Array.Empty<Process>(),
+                ProcessCommandLineProvider = _ => string.Empty
+            };
+
+            Assert.False(procManager.IsUnityRunning(out int? processId));
+            Assert.Null(processId);
+            Assert.True(File.Exists(lockFilePath), "Probing a stale Unity lockfile must not delete it.");
+        }
+        finally
+        {
+            try { if (!candidate.HasExited) candidate.Kill(true); } catch { }
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void IsUnityRunning_LockedLockfileWithUninspectableUnityProcessReturnsTrue()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_locked_uninspectable_" + Guid.NewGuid().ToString("N"));
+        string tempSubDir = Path.Combine(tempDir, "Temp");
+        Directory.CreateDirectory(tempSubDir);
+
+        using var candidate = StartDummyProcess();
+        string lockFilePath = Path.Combine(tempSubDir, "UnityLockfile");
+
+        try
+        {
+            // Pad so the file length is never 4 bytes (which TryReadLockFilePid treats as raw Int32).
+            File.WriteAllText(lockFilePath, $"    {candidate.Id}\n");
+
+            // Hold a read lock that blocks IsFileLocked's ReadWrite/Share.None probe
+            // while allowing ReadFileWithRetry (Read/Share.ReadWrite|Delete) to read the PID
+            // consistently on Windows, Linux, and macOS.
+            using (var lockStream = File.Open(lockFilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var procManager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance)
+                {
+                    ProcessProvider = () => Array.Empty<Process>(),
+                    ProcessCommandLineProvider = _ => string.Empty
+                };
+
+                Assert.True(procManager.IsUnityRunning(out int? processId));
+                Assert.Equal(candidate.Id, processId);
+                Assert.True(File.Exists(lockFilePath), "An actively held Unity lockfile must not be deleted while probing ownership.");
+            }
+        }
+        finally
+        {
+            try { if (!candidate.HasExited) candidate.Kill(true); } catch { }
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     [Fact]
     public async Task EnsureUnityRunningAsync_WhenProjectLockIsHeldButItsProcessCannotBeAttributed_WaitsWithoutStartingBatchUnity()
     {
@@ -2322,7 +2447,8 @@ public class UnityProcessManagerTests
             Process? startedProcess,
             CancellationToken cancellationToken,
             long initialLogOffset = 0,
-            IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null)
+            IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null,
+            ActiveStartupOutput? startupOutput = null)
         {
             WaitedForExistingEditorSocket = true;
             return Task.CompletedTask;
@@ -2376,7 +2502,8 @@ public class UnityProcessManagerTests
             Process? startedProcess,
             CancellationToken cancellationToken,
             long initialLogOffset = 0,
-            IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null)
+            IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null,
+            ActiveStartupOutput? startupOutput = null)
         {
             _state.FirstReadinessEntered.TrySetResult(true);
             await _state.ReleaseReadiness.Task.WaitAsync(cancellationToken);
@@ -2425,7 +2552,7 @@ public class UnityProcessManagerTests
         public override Task<bool> IsSocketReadyAsync(int timeoutSeconds = 2, CancellationToken cancellationToken = default) =>
             Task.FromResult(Volatile.Read(ref _running));
 
-        internal override async Task WaitForSocketReadinessAsync(Process? startedProcess, CancellationToken cancellationToken, long initialLogOffset = 0, IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null)
+        internal override async Task WaitForSocketReadinessAsync(Process? startedProcess, CancellationToken cancellationToken, long initialLogOffset = 0, IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null, ActiveStartupOutput? startupOutput = null)
         {
             _firstReadinessEntered.TrySetResult(true);
             await _releaseReadiness.Task.WaitAsync(cancellationToken);
@@ -2676,6 +2803,8 @@ public class UnityProcessManagerTests
             FileIoRetryHelper.WriteTextAtomically(resolver.PidFile, "11111");
             FileIoRetryHelper.WriteTextAtomically(resolver.PidFile, "22222");
             Assert.Equal("22222", File.ReadAllText(resolver.PidFile));
+            byte[] writtenBytes = File.ReadAllBytes(resolver.PidFile);
+            Assert.False(writtenBytes.Length >= 3 && writtenBytes[0] == 0xEF && writtenBytes[1] == 0xBB && writtenBytes[2] == 0xBF);
 
             var dummyProc = StartDummyProcess();
             dummyPid = dummyProc.Id;
@@ -2835,6 +2964,7 @@ public class UnityProcessManagerTests
             {
                 ensureTask = manager.EnsureUnityRunningAsync(progress, cts.Token);
                 await lockContentionReported.Task.WaitAsync(cts.Token);
+                File.WriteAllText(resolver.PortFile, "45678");
                 socketReady = true;
             }
 
@@ -2847,6 +2977,237 @@ public class UnityProcessManagerTests
         }
         finally
         {
+            try { Directory.Delete(projectRoot, true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80070020), true, false, false, true)]  // Windows ERROR_SHARING_VIOLATION
+    [InlineData(unchecked((int)0x80070021), true, false, false, true)]  // Windows ERROR_LOCK_VIOLATION
+    [InlineData(unchecked((int)0x80070005), true, false, false, false)] // Windows ERROR_ACCESS_DENIED
+    [InlineData(unchecked((int)0x80070013), true, false, false, false)] // Windows ERROR_WRITE_PROTECT
+    [InlineData(unchecked((int)0x80070070), true, false, false, false)] // Windows ERROR_DISK_FULL
+    [InlineData(11, true, false, false, false)]                         // Linux EAGAIN ignored on Windows
+    [InlineData(35, true, false, false, false)]                         // macOS EAGAIN ignored on Windows
+    [InlineData(11, false, true, false, true)]                          // Linux EAGAIN/EWOULDBLOCK
+    [InlineData(13, false, true, false, false)]                         // Linux EACCES
+    [InlineData(30, false, true, false, false)]                         // Linux EROFS
+    [InlineData(5, false, true, false, false)]                          // Linux EIO
+    [InlineData(28, false, true, false, false)]                         // Linux ENOSPC
+    [InlineData(35, false, true, false, false)]                         // Linux EDEADLK (macOS EAGAIN)
+    [InlineData(unchecked((int)0x80070020), false, true, false, false)]
+    [InlineData(35, false, false, true, true)]                          // macOS EAGAIN/EWOULDBLOCK
+    [InlineData(11, false, false, true, false)]                         // macOS EDEADLK (Linux EAGAIN)
+    [InlineData(13, false, false, true, false)]                         // macOS EACCES
+    [InlineData(30, false, false, true, false)]                         // macOS EROFS
+    [InlineData(5, false, false, true, false)]                          // macOS EIO
+    [InlineData(unchecked((int)0x80070020), false, false, true, false)]
+    [InlineData(11, false, false, false, false)]                        // Unknown OS fails fast
+    [InlineData(35, false, false, false, false)]                        // Unknown OS fails fast
+    [InlineData(unchecked((int)0x80070020), false, false, false, false)]
+    public void IsStartupLockContention_ClassifiesOsSpecificErrorCodes(
+        int hResult,
+        bool isWindows,
+        bool isLinux,
+        bool isMacOS,
+        bool expected)
+    {
+        var ex = new IOException("Simulated I/O error", hResult);
+        Assert.Equal(expected, UnityProcessManager.IsStartupLockContention(ex, isWindows, isLinux, isMacOS));
+    }
+
+    [Fact]
+    public async Task EnsureUnityRunningAsync_WhenStartupLockThrowsUnauthorizedAccessException_FailsFastWithoutRetry()
+    {
+        string projectRoot = Path.Combine(Path.GetTempPath(), "unity_pm_lock_unauth_" + Guid.NewGuid().ToString("N"));
+        var resolver = new UnityPathResolver(projectRoot);
+        Directory.CreateDirectory(resolver.TempDir);
+        await File.WriteAllTextAsync(resolver.StartupLockFile, string.Empty);
+
+        try
+        {
+            int attempts = 0;
+            var progress = new RecordingProgress();
+            var manager = new UnityProcessManager(
+                resolver,
+                NullLogger<UnityProcessManager>.Instance,
+                socketTransport: new ConfigurableSocketTransport(() => false),
+                executableLocator: new FixedExecutableLocator())
+            {
+                ProcessProvider = () => Array.Empty<Process>(),
+                StartupLockOpener = _ =>
+                {
+                    attempts++;
+                    throw new UnauthorizedAccessException("Simulated ACL error");
+                }
+            };
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(
+                () => manager.EnsureUnityRunningAsync(progress, cts.Token));
+
+            Assert.Equal(1, attempts);
+            Assert.Empty(progress.Values);
+        }
+        finally
+        {
+            try { Directory.Delete(projectRoot, true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(30)]                         // EROFS (read-only filesystem)
+    [InlineData(5)]                          // EIO
+    [InlineData(unchecked((int)0x80070005))] // ERROR_ACCESS_DENIED
+    [InlineData(unchecked((int)0x80070013))] // ERROR_WRITE_PROTECT
+    [InlineData(unchecked((int)0x80131620))] // Default IOException HRESULT
+    public async Task EnsureUnityRunningAsync_WhenStartupLockThrowsNonContentionIoException_FailsFastWithoutRetry(int hResult)
+    {
+        string projectRoot = Path.Combine(Path.GetTempPath(), "unity_pm_lock_ioerr_" + Guid.NewGuid().ToString("N"));
+        var resolver = new UnityPathResolver(projectRoot);
+        Directory.CreateDirectory(resolver.TempDir);
+        await File.WriteAllTextAsync(resolver.StartupLockFile, string.Empty);
+
+        try
+        {
+            int attempts = 0;
+            var progress = new RecordingProgress();
+            var manager = new UnityProcessManager(
+                resolver,
+                NullLogger<UnityProcessManager>.Instance,
+                socketTransport: new ConfigurableSocketTransport(() => false),
+                executableLocator: new FixedExecutableLocator())
+            {
+                ProcessProvider = () => Array.Empty<Process>(),
+                StartupLockOpener = _ =>
+                {
+                    attempts++;
+                    throw new IOException("Simulated permanent I/O error", hResult);
+                }
+            };
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var ex = await Assert.ThrowsAsync<IOException>(
+                () => manager.EnsureUnityRunningAsync(progress, cts.Token));
+
+            Assert.Equal(hResult, ex.HResult);
+            Assert.Equal(1, attempts);
+            Assert.Empty(progress.Values);
+        }
+        finally
+        {
+            try { Directory.Delete(projectRoot, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task EnsureUnityRunningAsync_WhenStartupLockThrowsContentionIoException_RetriesAndSucceeds()
+    {
+        string projectRoot = Path.Combine(Path.GetTempPath(), "unity_pm_lock_retry_" + Guid.NewGuid().ToString("N"));
+        var resolver = new UnityPathResolver(projectRoot);
+        Directory.CreateDirectory(resolver.TempDir);
+
+        try
+        {
+            int contentionHResult = OperatingSystem.IsWindows()
+                ? unchecked((int)0x80070020)
+                : OperatingSystem.IsMacOS()
+                    ? 35
+                    : 11;
+            int attempts = 0;
+            bool socketReady = false;
+            var progress = new RecordingProgress();
+            var manager = new UnityProcessManager(
+                resolver,
+                NullLogger<UnityProcessManager>.Instance,
+                socketTransport: new ConfigurableSocketTransport(() => Volatile.Read(ref socketReady)),
+                executableLocator: new FixedExecutableLocator())
+            {
+                ProcessProvider = () => Array.Empty<Process>(),
+                StartupLockOpener = path =>
+                {
+                    if (Interlocked.Increment(ref attempts) == 1)
+                    {
+                        throw new IOException("Simulated lock contention", contentionHResult);
+                    }
+
+                    Volatile.Write(ref socketReady, true);
+                    return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+            };
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await manager.EnsureUnityRunningAsync(progress, cts.Token);
+
+            Assert.Equal(2, attempts);
+            Assert.Contains(progress.Values, p =>
+                p.Progress == 1 &&
+                p.Total == 100 &&
+                p.Message == "Waiting for another Unity Editor startup to finish...");
+        }
+        finally
+        {
+            try { Directory.Delete(projectRoot, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task EnsureUnityRunningAsync_WhenStartupLockFileIsReadOnly_FailsFastWithUnauthorizedAccessException()
+    {
+        if (!OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess)
+        {
+            return;
+        }
+
+        string projectRoot = Path.Combine(Path.GetTempPath(), "unity_pm_lock_ro_" + Guid.NewGuid().ToString("N"));
+        var resolver = new UnityPathResolver(projectRoot);
+        Directory.CreateDirectory(resolver.TempDir);
+        await File.WriteAllTextAsync(resolver.StartupLockFile, string.Empty);
+
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(resolver.StartupLockFile, FileAttributes.ReadOnly);
+            }
+            else
+            {
+                File.SetUnixFileMode(resolver.StartupLockFile, UnixFileMode.UserRead);
+            }
+
+            var progress = new RecordingProgress();
+            var manager = new UnityProcessManager(
+                resolver,
+                NullLogger<UnityProcessManager>.Instance,
+                socketTransport: new ConfigurableSocketTransport(() => false),
+                executableLocator: new FixedExecutableLocator())
+            {
+                ProcessProvider = () => Array.Empty<Process>()
+            };
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(
+                () => manager.EnsureUnityRunningAsync(progress, cts.Token));
+
+            Assert.Empty(progress.Values);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(resolver.StartupLockFile))
+                {
+                    if (OperatingSystem.IsWindows())
+                    {
+                        File.SetAttributes(resolver.StartupLockFile, FileAttributes.Normal);
+                    }
+                    else
+                    {
+                        File.SetUnixFileMode(resolver.StartupLockFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    }
+                }
+            }
+            catch { }
             try { Directory.Delete(projectRoot, true); } catch { }
         }
     }

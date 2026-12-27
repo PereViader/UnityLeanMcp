@@ -13,9 +13,8 @@ namespace UnityLeanMcp.Mcp;
 public partial class UnityProcessManager
 {
     private const int MaxStartupOutputTailCharacters = 4 * 1024;
-    private ActiveStartupOutput? _activeStartupOutput;
 
-    private sealed class ActiveStartupOutput
+    internal sealed class ActiveStartupOutput
     {
         public StartupOutputCapture Stdout { get; } = new(MaxStartupOutputTailCharacters);
         public StartupOutputCapture Stderr { get; } = new(MaxStartupOutputTailCharacters);
@@ -363,18 +362,13 @@ public partial class UnityProcessManager
                 Message = $"Starting Unity Editor ({modeLabel}, PID {proc.Id})..."
             });
 
-            _activeStartupOutput = startupOutput;
             try
             {
-                await WaitForSocketReadinessAsync(proc, cancellationToken, initialLogOffset, progress);
+                await WaitForSocketReadinessAsync(proc, cancellationToken, initialLogOffset, progress, startupOutput);
             }
             finally
             {
                 startupOutput?.Detach();
-                if (ReferenceEquals(_activeStartupOutput, startupOutput))
-                {
-                    _activeStartupOutput = null;
-                }
             }
         }
     }
@@ -385,7 +379,8 @@ public partial class UnityProcessManager
         Process? startedProcess,
         CancellationToken cancellationToken,
         long initialLogOffset = 0,
-        IProgress<ProgressNotificationValue>? progress = null)
+        IProgress<ProgressNotificationValue>? progress = null,
+        ActiveStartupOutput? startupOutput = null)
     {
         long startupLogOffset = initialLogOffset;
         string pendingLogFragment = string.Empty;
@@ -406,10 +401,10 @@ public partial class UnityProcessManager
 
                 string logSnippet = GetLogSnippet(initialLogOffset);
                 string message = $"Unity background process exited unexpectedly with exit code {startedProcess.ExitCode}.\n{logSnippet}";
-                if (string.IsNullOrWhiteSpace(logSnippet) && _activeStartupOutput != null)
+                if (string.IsNullOrWhiteSpace(logSnippet) && startupOutput != null)
                 {
-                    await Task.WhenAny(_activeStartupOutput.DrainTask, Task.Delay(100, cancellationToken));
-                    string outputTail = _activeStartupOutput.FormatDiagnosticTail();
+                    await Task.WhenAny(startupOutput.DrainTask, Task.Delay(100, cancellationToken));
+                    string outputTail = startupOutput.FormatDiagnosticTail();
                     if (!string.IsNullOrWhiteSpace(outputTail))
                     {
                         message += $"{outputTail}\n";
@@ -519,6 +514,54 @@ public partial class UnityProcessManager
         progressValue = Math.Min(9, progressValue + 1);
     }
 
+    private const int WindowsSharingViolationHResult = unchecked((int)0x80070020);
+    private const int WindowsLockViolationHResult = unchecked((int)0x80070021);
+    private const int LinuxEAgainErrno = 11;
+    private const int MacOsEAgainErrno = 35;
+
+    internal static bool IsStartupLockContention(IOException ex) =>
+        IsStartupLockContention(
+            ex,
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsLinux(),
+            OperatingSystem.IsMacOS());
+
+    internal static bool IsStartupLockContention(
+        IOException ex,
+        bool isWindows,
+        bool isLinux,
+        bool isMacOS)
+    {
+        if (isWindows)
+        {
+            return ex.HResult == WindowsSharingViolationHResult ||
+                   ex.HResult == WindowsLockViolationHResult;
+        }
+
+        if (isLinux)
+        {
+            return ex.HResult == LinuxEAgainErrno;
+        }
+
+        if (isMacOS)
+        {
+            return ex.HResult == MacOsEAgainErrno;
+        }
+
+        return false;
+    }
+
+    private FileStream OpenStartupLockFile() =>
+        StartupLockOpener != null
+            ? StartupLockOpener(_pathResolver.StartupLockFile)
+            : new FileStream(
+                _pathResolver.StartupLockFile,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                bufferSize: 4096,
+                options: FileOptions.SequentialScan);
+
     private async Task<FileStream> AcquireStartupLockAsync(
         IProgress<ProgressNotificationValue>? progress,
         CancellationToken cancellationToken)
@@ -532,20 +575,9 @@ public partial class UnityProcessManager
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                return new FileStream(
-                    _pathResolver.StartupLockFile,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None,
-                    bufferSize: 4096,
-                    options: FileOptions.SequentialScan);
+                return OpenStartupLockFile();
             }
-            catch (IOException) when (File.Exists(_pathResolver.StartupLockFile))
-            {
-                ReportLockContentionProgress(progress, ref waitStopwatch, ref lastProgressReport);
-                await Task.Delay(100, cancellationToken);
-            }
-            catch (UnauthorizedAccessException) when (File.Exists(_pathResolver.StartupLockFile))
+            catch (IOException ex) when (IsStartupLockContention(ex))
             {
                 ReportLockContentionProgress(progress, ref waitStopwatch, ref lastProgressReport);
                 await Task.Delay(100, cancellationToken);

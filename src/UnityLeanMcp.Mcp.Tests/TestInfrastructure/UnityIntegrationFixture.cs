@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -64,10 +66,11 @@ public class UnityIntegrationFixture : IAsyncLifetime
 
     private static async Task PublishMcpServerAsync()
     {
+        string repoRoot = McpTestClient.GetRepoRoot();
         string mcpDir = Path.Combine(McpTestClient.GetPackageRoot(), "MCP~");
         string publishedDll = Path.Combine(mcpDir, "UnityLeanMcp.Mcp.dll");
 
-        if (IsServerDllFresh(publishedDll))
+        if (IsServerDllFresh(publishedDll, repoRoot))
         {
             return;
         }
@@ -102,7 +105,7 @@ public class UnityIntegrationFixture : IAsyncLifetime
         }
     }
 
-    private static bool IsServerDllFresh(string publishedDll)
+    internal static bool IsServerDllFresh(string publishedDll, string repoRoot)
     {
         if (string.Equals(Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_FORCE_PUBLISH"), "true", StringComparison.OrdinalIgnoreCase))
         {
@@ -122,7 +125,6 @@ public class UnityIntegrationFixture : IAsyncLifetime
         }
 
         DateTime publishedTime = File.GetLastWriteTimeUtc(publishedDll);
-        string repoRoot = McpTestClient.GetRepoRoot();
         string mcpSourceDir = Path.Combine(repoRoot, "src", "UnityLeanMcp.Mcp");
         if (!Directory.Exists(mcpSourceDir))
         {
@@ -144,10 +146,60 @@ public class UnityIntegrationFixture : IAsyncLifetime
             }
         }
 
-        string envelopePath = Path.Combine(McpTestClient.GetPackageRoot(), "Editor", "Protocol", "ProjectCommandEnvelope.cs");
-        if (File.Exists(envelopePath) && File.GetLastWriteTimeUtc(envelopePath) > publishedTime)
+        string csprojPath = Path.Combine(mcpSourceDir, "UnityLeanMcp.Mcp.csproj");
+        if (!AreLinkedSourcesFresh(csprojPath, mcpSourceDir, publishedTime))
         {
             return false;
+        }
+
+        return true;
+    }
+
+    internal static bool AreLinkedSourcesFresh(string csprojPath, string projectDir, DateTime publishedTime)
+    {
+        if (!File.Exists(csprojPath))
+        {
+            return false;
+        }
+
+        XDocument document;
+        try
+        {
+            document = XDocument.Load(csprojPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+        {
+            return false;
+        }
+
+        foreach (XElement element in document.Descendants())
+        {
+            if (!string.Equals(element.Name.LocalName, "Compile", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            string? includeAttr = element.Attribute("Include")?.Value;
+            if (string.IsNullOrWhiteSpace(includeAttr))
+            {
+                continue;
+            }
+
+            foreach (string rawEntry in includeAttr.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (rawEntry.Contains("$(", StringComparison.Ordinal) ||
+                    rawEntry.IndexOfAny(new[] { '*', '?' }) >= 0)
+                {
+                    return false;
+                }
+
+                string normalized = rawEntry.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+                string resolvedPath = Path.GetFullPath(Path.Combine(projectDir, normalized));
+                if (!File.Exists(resolvedPath) || File.GetLastWriteTimeUtc(resolvedPath) > publishedTime)
+                {
+                    return false;
+                }
+            }
         }
 
         return true;

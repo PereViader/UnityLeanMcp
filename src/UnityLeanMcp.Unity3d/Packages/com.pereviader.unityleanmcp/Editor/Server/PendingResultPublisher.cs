@@ -20,6 +20,7 @@ namespace UnityLeanMcp
         private const string PendingResultKey = "UnityLeanMcp_PendingResult";
         private static volatile PendingResult s_PendingResult;
         private static long s_LastRetryTicks;
+        private static volatile bool s_CoveragePending;
         private static bool s_RetryUpdateSubscribed;
 
         internal static bool HasAnyPendingResult => s_PendingResult != null;
@@ -28,7 +29,14 @@ namespace UnityLeanMcp
         {
             get
             {
-                if (s_PendingResult == null)
+                PendingResult pending = s_PendingResult;
+                if (pending == null || s_CoveragePending)
+                {
+                    return false;
+                }
+
+                if (pending.Kind == OperationKinds.Test &&
+                    (UnityLeanMcpCompilationTracker.IsCompiling || UnityLeanMcpCompilationTracker.CompilationInProgress))
                 {
                     return false;
                 }
@@ -60,14 +68,16 @@ namespace UnityLeanMcp
                 !string.IsNullOrEmpty(pending.Kind) &&
                 pending.OperationId == activeOperationId)
             {
-                s_PendingResult = pending;
+                s_CoveragePending = false;
                 Volatile.Write(ref s_LastRetryTicks, 0);
+                s_PendingResult = pending;
                 RetryPendingResult();
                 return true;
             }
 
             SessionState.EraseString(PendingResultKey);
             s_PendingResult = null;
+            s_CoveragePending = false;
             return false;
         }
 
@@ -84,6 +94,7 @@ namespace UnityLeanMcp
             SessionState.EraseString(PendingResultKey);
             s_PendingResult = null;
             Volatile.Write(ref s_LastRetryTicks, 0);
+            s_CoveragePending = false;
             UnsubscribeRetryUpdate();
         }
 
@@ -124,8 +135,9 @@ namespace UnityLeanMcp
                         if (!UnityCommandGate.IsOwnedBy(opId, kind)) return;
                         var pending = new PendingResult { Kind = kind, OperationId = opId, Path = path, Json = json };
                         SessionState.SetString(PendingResultKey, JsonUtility.ToJson(pending));
-                        s_PendingResult = pending;
+                        s_CoveragePending = false;
                         Volatile.Write(ref s_LastRetryTicks, Stopwatch.GetTimestamp());
+                        s_PendingResult = pending;
                         SubscribeRetryUpdate();
                     }
 
@@ -141,8 +153,9 @@ namespace UnityLeanMcp
                 if (s_PendingResult != null && s_PendingResult.OperationId == opId) return;
                 var pending = new PendingResult { Kind = kind, OperationId = opId, Path = path, Json = json };
                 SessionState.SetString(PendingResultKey, JsonUtility.ToJson(pending));
-                s_PendingResult = pending;
+                s_CoveragePending = false;
                 Volatile.Write(ref s_LastRetryTicks, 0);
+                s_PendingResult = pending;
             }
 
             RetryPendingResult();
@@ -196,21 +209,33 @@ namespace UnityLeanMcp
 
             if (pending.Kind == OperationKinds.Test)
             {
+                bool wasCoveragePending = s_CoveragePending;
                 try
                 {
                     CoverageCompletionOutcome coverageOutcome = RunTestsHandler.CompleteCoverageForTerminalResult(pending.OperationId);
+                    if (coverageOutcome.HasOutcome && coverageOutcome.IsPending)
+                    {
+                        s_CoveragePending = true;
+                        Volatile.Write(ref s_LastRetryTicks, Stopwatch.GetTimestamp());
+                        SubscribeRetryUpdate();
+                        return;
+                    }
+
+                    s_CoveragePending = false;
+                    if (wasCoveragePending)
+                    {
+                        Volatile.Write(ref s_LastRetryTicks, 0);
+                    }
+
                     if (coverageOutcome.HasOutcome)
                     {
-                        if (coverageOutcome.IsPending)
-                        {
-                            SubscribeRetryUpdate();
-                            return;
-                        }
                         IncludeCoverageOutcome(pending, coverageOutcome);
                     }
                 }
                 catch (Exception ex)
                 {
+                    s_CoveragePending = true;
+                    Volatile.Write(ref s_LastRetryTicks, Stopwatch.GetTimestamp());
                     SubscribeRetryUpdate();
                     WorkerDiagnosticsLogger.Warning(UnityLeanMcpPaths.LogFile,
                         "Coverage completion will retry for " + pending.Kind + " " + pending.OperationId + ": " + ex.Message);
@@ -270,6 +295,7 @@ namespace UnityLeanMcp
                     SessionState.EraseString(PendingResultKey);
                     s_PendingResult = null;
                     Volatile.Write(ref s_LastRetryTicks, 0);
+                    s_CoveragePending = false;
                     UnsubscribeRetryUpdate();
                 }
 

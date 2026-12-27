@@ -23,9 +23,6 @@ public class UnityLogScanner : IUnityLogScanner
         @"^.+?\([0-9]+,[0-9]+\):\s*(error|warning)\s+[a-zA-Z0-9]+:.*$",
         RegexOptions.Multiline | RegexOptions.Compiled);
 
-    private static Regex CompileErrorRegex => s_CompileErrorRegex;
-    private static Regex CompileDiagRegex => s_CompileDiagRegex;
-
     public virtual bool HasCompilationErrors(string logText)
     {
         if (string.IsNullOrEmpty(logText)) return false;
