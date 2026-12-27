@@ -659,24 +659,8 @@ namespace UnityLeanMcp
 
         private static string SanitizeConsoleUiFilterText(string filteringText)
         {
-            if (string.IsNullOrEmpty(filteringText))
-            {
-                return string.Empty;
-            }
-
-            string singleLine = filteringText.Replace("\r", " ").Replace("\n", " ");
             const int maxFilterLength = 40;
-            if (singleLine.Length > maxFilterLength)
-            {
-                int prefixLength = maxFilterLength;
-                if (prefixLength > 0 && char.IsHighSurrogate(singleLine[prefixLength - 1]))
-                {
-                    prefixLength--;
-                }
-                singleLine = singleLine.Substring(0, prefixLength) + "...";
-            }
-
-            return singleLine;
+            return TruncateSingleLine(filteringText, maxFilterLength, newlineReplacement: " ", crReplacement: " ");
         }
 
         private static ConsoleSeverity MapModeToSeverity(int mode)
@@ -940,18 +924,7 @@ namespace UnityLeanMcp
                 return "(empty)";
             }
 
-            string singleLine = message.Replace("\r", string.Empty).Replace("\n", "\\n");
-            if (singleLine.Length > MaxConsoleMessageLineCharacters)
-            {
-                int prefixLength = MaxConsoleMessageLineCharacters;
-                if (prefixLength > 0 && char.IsHighSurrogate(singleLine[prefixLength - 1]))
-                {
-                    prefixLength--;
-                }
-                singleLine = singleLine.Substring(0, prefixLength) + "...";
-            }
-
-            return singleLine;
+            return TruncateSingleLine(message, MaxConsoleMessageLineCharacters);
         }
 
         private static void AppendFormattedStackTrace(StringBuilder sb, string stackTrace)

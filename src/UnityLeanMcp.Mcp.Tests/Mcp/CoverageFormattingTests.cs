@@ -1029,7 +1029,7 @@ public class CoverageFormattingTests
             };
 
             var pointsByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(RealPathResolver.PathComparer);
-            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], pointsByFile);
+            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", pointsByFile);
 
             Assert.True(pointsByFile.TryGetValue(sourcePath, out var coveredPoints));
             Assert.Equal(4, coveredPoints!.Count);
@@ -1054,7 +1054,7 @@ public class CoverageFormattingTests
             };
 
             var unhitByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(RealPathResolver.PathComparer);
-            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], unhitByFile);
+            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", unhitByFile);
             Assert.True(unhitByFile.TryGetValue(sourcePath, out var unhitPoints));
             Assert.Equal(4, unhitPoints!.Count);
             Assert.Equal(3, unhitPoints.Count(p => p.hitCount > 0));
@@ -1083,7 +1083,7 @@ public class CoverageFormattingTests
             };
 
             var partialByFile = new Dictionary<string, List<UnityEngine.TestTools.CoveredSequencePoint>>(RealPathResolver.PathComparer);
-            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", ["Assets/"], partialByFile);
+            CoverageSequencePointHarvester.ProcessMethod(moveNext!, "C:/Project/", partialByFile);
             Assert.True(partialByFile.TryGetValue(sourcePath, out var partialPoints));
             Assert.Equal(5, partialPoints!.Count);
             var partialSpans = CoverageSequencePointHarvester.ComputeUncoveredSpans(partialPoints);

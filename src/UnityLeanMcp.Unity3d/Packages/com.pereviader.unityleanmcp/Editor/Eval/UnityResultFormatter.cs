@@ -15,6 +15,15 @@ using UnityEngine.SceneManagement;
 
 namespace UnityLeanMcp
 {
+    internal sealed class ReferenceIdentityComparer<T> : IEqualityComparer<T> where T : class
+    {
+        public static readonly ReferenceIdentityComparer<T> Instance = new ReferenceIdentityComparer<T>();
+
+        public bool Equals(T x, T y) => ReferenceEquals(x, y);
+
+        public int GetHashCode(T obj) => RuntimeHelpers.GetHashCode(obj);
+    }
+
     public static class UnityResultFormatter
     {
         public const int DefaultMaxDepth = 32;
@@ -35,19 +44,10 @@ namespace UnityLeanMcp
             Output
         }
 
-        private sealed class ReferenceIdentityComparer : IEqualityComparer<object>
-        {
-            public static readonly ReferenceIdentityComparer Instance = new ReferenceIdentityComparer();
-
-            public new bool Equals(object x, object y) => ReferenceEquals(x, y);
-
-            public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
-        }
-
         internal sealed class FormattingContext
         {
             private readonly HashSet<object> m_ActiveReferences =
-                new HashSet<object>(ReferenceIdentityComparer.Instance);
+                new HashSet<object>(ReferenceIdentityComparer<object>.Instance);
             private int m_ItemsVisited;
             private long m_EstimatedOutputCharacters;
 

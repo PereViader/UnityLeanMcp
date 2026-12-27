@@ -1157,4 +1157,42 @@ public sealed class UnityInspectObjectAndAssetTests : IDisposable
 
         Assert.Equal(CancellationToken.None, OperationExecutionEngine.GetActiveOperationToken());
     }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    [InlineData("   ", "")]
+    [InlineData("./", "")]
+    [InlineData("/", "/")]
+    [InlineData("///", "/")]
+    [InlineData("  Assets\\Prefabs\\Player.prefab  ", "Assets/Prefabs/Player.prefab")]
+    [InlineData("././Assets/Prefabs/Player.prefab", "Assets/Prefabs/Player.prefab")]
+    [InlineData("///./Assets/Prefabs/Player.prefab/", "Assets/Prefabs/Player.prefab")]
+    [InlineData("/Assets/Scripts///", "Assets/Scripts")]
+    [InlineData("Assets/", "Assets")]
+    public void NormalizeProjectRelativePath_NormalizesSlashesAndPrefixes(string? input, string expected)
+    {
+        Assert.Equal(expected, Inspect.NormalizeProjectRelativePath(input));
+    }
+
+    [Theory]
+    [InlineData("Assets/", "Assets")]
+    [InlineData("Packages/", "Packages")]
+    public void FindAsset_RootFolderWithTrailingSlash_LoadsDirectlyWithoutFindAssets(string input, string expectedPath)
+    {
+        int findCalls = 0;
+        AssetDatabase.FindAssetsFunc = _ =>
+        {
+            findCalls++;
+            return Array.Empty<string>();
+        };
+        AssetDatabase.LoadMainAssetAtPathFunc = path =>
+            path == expectedPath ? new UnityEngine.Object { name = expectedPath } : null;
+        AssetDatabase.AssetPathToGUIDFunc = path => path == expectedPath ? "root-guid" : "";
+
+        string result = Inspect.FindAsset(input);
+
+        Assert.Equal(0, findCalls);
+        Assert.Contains($"Path: \"{expectedPath}\"", result);
+    }
 }

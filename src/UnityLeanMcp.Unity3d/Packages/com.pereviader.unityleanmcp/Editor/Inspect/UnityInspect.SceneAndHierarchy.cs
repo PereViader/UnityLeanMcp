@@ -383,28 +383,6 @@ namespace UnityLeanMcp
             }
         }
 
-        private static string FormatComponentList(Component[] comps)
-        {
-            if (comps == null || comps.Length == 0) return "No Components";
-
-            var compNames = new List<string>(comps.Length);
-            for (int c = 0; c < comps.Length; c++)
-            {
-                var comp = comps[c];
-                if (comp == null)
-                {
-                    compNames.Add("Missing Script");
-                }
-                else
-                {
-                    try { compNames.Add(comp.GetType().Name); }
-                    catch { compNames.Add("Unknown Component"); }
-                }
-            }
-
-            return compNames.Count > 0 ? string.Join(", ", compNames) : "No Components";
-        }
-
         private static string GetUiDetailsSuffix(Transform current, Component[] comps)
         {
             if (current == null) return "";
@@ -537,18 +515,19 @@ namespace UnityLeanMcp
             return SceneBfsDecision.Continue;
         }
 
-        /// <summary>
-        /// Finds GameObjects matching a wildcard or substring pattern in an active Prefab Stage and loaded scenes.
-        /// </summary>
-        public static string Find(string namePattern, bool includeInactive = true, int maxItems = DefaultMaxItems)
+        private delegate bool HierarchyMatchPredicate(GameObject go, out string componentBadge);
+
+        private static string FindMatchingGameObjects(
+            bool includeInactive,
+            int maxItems,
+            string heading,
+            Func<string, string> emptyMessageFactory,
+            HierarchyMatchPredicate predicate)
         {
             maxItems = Math.Max(1, maxItems);
             PrefabStage stage = GetCurrentPrefabStageSafe();
             int sceneCount = GetSceneCountSafe();
             if (stage == null && sceneCount == 0) return "(No scenes currently loaded)";
-
-            string pattern = namePattern?.Trim() ?? "";
-            Regex wildcardRegex = BuildWildcardRegex(pattern);
 
             var matches = new List<string>();
             bool itemLimitReached = false;
@@ -559,86 +538,7 @@ namespace UnityLeanMcp
                 try { active = go.activeInHierarchy; } catch { }
                 if (!includeInactive && !active) return SceneBfsDecision.SkipChildren;
 
-                string goName = null;
-                try { goName = go.name; } catch { }
-
-                if (MatchesWildcardOrSubstring(goName, pattern, wildcardRegex))
-                {
-                    if (matches.Count >= maxItems)
-                    {
-                        itemLimitReached = true;
-                        return SceneBfsDecision.Stop;
-                    }
-
-                    string path = GetHierarchyPath(current);
-                    string status = active ? "active" : "inactive";
-                    string containerLabel = isPrefabStage ? $"prefabStage: \"{containerName}\"" : $"scene: \"{containerName}\"";
-                    matches.Add($"  • {goName} (path: \"{path}\", {containerLabel}, {status})");
-                }
-
-                return SceneBfsDecision.Continue;
-            });
-
-            if (matches.Count == 0)
-            {
-                string scope = stage != null ? "Prefab Stage or loaded scenes" : "loaded scenes";
-                return string.IsNullOrEmpty(pattern)
-                    ? $"(No GameObjects found in {scope})"
-                    : $"(No GameObjects found matching '{pattern}' in {scope})";
-            }
-
-            var sb = new StringBuilder();
-            sb.AppendLine($"GameObjects matching '{pattern}' ({matches.Count}):");
-            for (int i = 0; i < matches.Count; i++) sb.AppendLine(matches[i]);
-            if (itemLimitReached) sb.AppendLine(ItemTruncationMarker);
-
-            return LimitOutput(sb.ToString().TrimEnd());
-        }
-
-        /// <summary>
-        /// Finds GameObjects carrying a component matching the given type name, full type name, base type, interface, or wildcard pattern
-        /// in an active Prefab Stage and loaded scenes.
-        /// </summary>
-        public static string FindByComponent(string typeName, bool includeInactive = true, int maxItems = DefaultMaxItems)
-        {
-            maxItems = Math.Max(1, maxItems);
-            string query = typeName?.Trim() ?? "";
-            if (string.IsNullOrWhiteSpace(query)) return "(Component type name is required)";
-
-            PrefabStage stage = GetCurrentPrefabStageSafe();
-            int sceneCount = GetSceneCountSafe();
-            if (stage == null && sceneCount == 0) return "(No scenes currently loaded)";
-
-            Regex wildcardRegex = BuildWildcardRegex(query);
-            var matches = new List<string>();
-            bool itemLimitReached = false;
-            var typeMatchCache = new Dictionary<Type, bool>();
-
-            TraverseActiveHierarchiesBfs(stage, sceneCount, (containerName, isPrefabStage, current, go) =>
-            {
-                bool active = false;
-                try { active = go.activeInHierarchy; } catch { }
-                if (!includeInactive && !active) return SceneBfsDecision.SkipChildren;
-
-                Component[] components = null;
-                try { components = go.GetComponents<Component>(); } catch { }
-                if (components == null || components.Length == 0) return SceneBfsDecision.Continue;
-
-                List<string> matchedTypeNames = null;
-                for (int c = 0; c < components.Length; c++)
-                {
-                    var comp = components[c];
-                    if (ReferenceEquals(comp, null) || comp == null) continue;
-
-                    Type compType = comp.GetType();
-                    if (MatchesComponentType(compType, query, wildcardRegex, typeMatchCache))
-                    {
-                        matchedTypeNames ??= new List<string>();
-                        matchedTypeNames.Add(compType.Name);
-                    }
-                }
-
-                if (matchedTypeNames != null)
+                if (predicate(go, out string componentBadge))
                 {
                     if (matches.Count >= maxItems)
                     {
@@ -651,7 +551,9 @@ namespace UnityLeanMcp
                     string path = GetHierarchyPath(current);
                     string status = active ? "active" : "inactive";
                     string containerLabel = isPrefabStage ? $"prefabStage: \"{containerName}\"" : $"scene: \"{containerName}\"";
-                    matches.Add($"  • {goName} [{string.Join(", ", matchedTypeNames)}] (path: \"{path}\", {containerLabel}, {status})");
+                    matches.Add(componentBadge != null
+                        ? $"  • {goName} [{componentBadge}] (path: \"{path}\", {containerLabel}, {status})"
+                        : $"  • {goName} (path: \"{path}\", {containerLabel}, {status})");
                 }
 
                 return SceneBfsDecision.Continue;
@@ -660,15 +562,83 @@ namespace UnityLeanMcp
             if (matches.Count == 0)
             {
                 string scope = stage != null ? "Prefab Stage or loaded scenes" : "loaded scenes";
-                return $"(No GameObjects with component '{query}' found in {scope})";
+                return emptyMessageFactory(scope);
             }
 
             var sb = new StringBuilder();
-            sb.AppendLine($"GameObjects with component '{query}' ({matches.Count}):");
+            sb.AppendLine($"{heading} ({matches.Count}):");
             for (int i = 0; i < matches.Count; i++) sb.AppendLine(matches[i]);
             if (itemLimitReached) sb.AppendLine(ItemTruncationMarker);
 
             return LimitOutput(sb.ToString().TrimEnd());
+        }
+
+        /// <summary>
+        /// Finds GameObjects matching a wildcard or substring pattern in an active Prefab Stage and loaded scenes.
+        /// </summary>
+        public static string Find(string namePattern, bool includeInactive = true, int maxItems = DefaultMaxItems)
+        {
+            string pattern = namePattern?.Trim() ?? "";
+            Regex wildcardRegex = BuildWildcardRegex(pattern);
+
+            return FindMatchingGameObjects(
+                includeInactive,
+                maxItems,
+                $"GameObjects matching '{pattern}'",
+                scope => string.IsNullOrEmpty(pattern)
+                    ? $"(No GameObjects found in {scope})"
+                    : $"(No GameObjects found matching '{pattern}' in {scope})",
+                (GameObject go, out string componentBadge) =>
+                {
+                    componentBadge = null;
+                    string goName = null;
+                    try { goName = go.name; } catch { }
+                    return MatchesWildcardOrSubstring(goName, pattern, wildcardRegex);
+                });
+        }
+
+        /// <summary>
+        /// Finds GameObjects carrying a component matching the given type name, full type name, base type, interface, or wildcard pattern
+        /// in an active Prefab Stage and loaded scenes.
+        /// </summary>
+        public static string FindByComponent(string typeName, bool includeInactive = true, int maxItems = DefaultMaxItems)
+        {
+            string query = typeName?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(query)) return "(Component type name is required)";
+
+            Regex wildcardRegex = BuildWildcardRegex(query);
+            var typeMatchCache = new Dictionary<Type, bool>();
+
+            return FindMatchingGameObjects(
+                includeInactive,
+                maxItems,
+                $"GameObjects with component '{query}'",
+                scope => $"(No GameObjects with component '{query}' found in {scope})",
+                (GameObject go, out string componentBadge) =>
+                {
+                    componentBadge = null;
+                    Component[] components = null;
+                    try { components = go.GetComponents<Component>(); } catch { }
+                    if (components == null || components.Length == 0) return false;
+
+                    List<string> matchedTypeNames = null;
+                    for (int c = 0; c < components.Length; c++)
+                    {
+                        var comp = components[c];
+                        if (ReferenceEquals(comp, null) || comp == null) continue;
+
+                        Type compType = comp.GetType();
+                        if (MatchesComponentType(compType, query, wildcardRegex, typeMatchCache))
+                        {
+                            matchedTypeNames ??= new List<string>();
+                            matchedTypeNames.Add(compType.Name);
+                        }
+                    }
+
+                    if (matchedTypeNames == null) return false;
+                    componentBadge = string.Join(", ", matchedTypeNames);
+                    return true;
+                });
         }
 
         internal static bool MatchesComponentType(Type compType, string query, Regex wildcardRegex, Dictionary<Type, bool> memo = null)

@@ -88,7 +88,7 @@ namespace UnityLeanMcp
                     return AuditActiveEnvironment(maxIssuesPerCategory, auditContext, effectiveToken);
                 }
 
-                string clean = NormalizeAuditTarget(targetOrAssetPath);
+                string clean = NormalizeProjectRelativePath(targetOrAssetPath);
 
                 // 1. Check active Prefab Stage match
                 PrefabStage stage = GetCurrentPrefabStageSafe();
@@ -603,24 +603,6 @@ namespace UnityLeanMcp
             catch { }
 
             return "hierarchy";
-        }
-
-        private static string NormalizeAuditTarget(string rawTarget)
-        {
-            string clean = rawTarget.Trim().Replace('\\', '/');
-            while (clean.StartsWith("./", StringComparison.Ordinal))
-            {
-                clean = clean.Substring(2);
-            }
-            while (clean.StartsWith("/", StringComparison.Ordinal) && clean.Length > 1)
-            {
-                clean = clean.TrimStart('/');
-            }
-            while (clean.EndsWith("/", StringComparison.Ordinal) && clean.Length > 1)
-            {
-                clean = clean.Substring(0, clean.Length - 1);
-            }
-            return clean;
         }
 
         private static bool IsProjectFolder(string cleanPath)
