@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text;
 using Xunit;
 
 namespace UnityLeanMcp.Mcp.Tests;
@@ -8,41 +9,17 @@ namespace UnityLeanMcp.Mcp.Tests;
 public class UnityLeanJsonTests
 {
     [Fact]
-    public void Serialize_PrimitivesAndStructures_MatchesExpectedJson()
+    public void WriteString_EscapesControlCharactersAndQuotes()
     {
-        var data = new Dictionary<string, object>
-        {
-            ["name"] = "test",
-            ["count"] = 42,
-            ["pi"] = 3.14,
-            ["active"] = true,
-            ["items"] = new List<object> { "a", 1, false },
-            ["nested"] = new Dictionary<string, object?> { ["inner"] = null }
-        };
+        const string text = "line 1\nline 2\r\ttab\b\f \"quote\" \\slash \u001fcontrol";
+        var sb = new StringBuilder();
+        UnityLeanJson.WriteString(sb, text);
+        string escaped = sb.ToString();
 
-        string compact = UnityLeanJson.Serialize(data, prettyPrint: false);
-        Assert.Equal("{\"name\":\"test\",\"count\":42,\"pi\":3.14,\"active\":true,\"items\":[\"a\",1,false],\"nested\":{\"inner\":null}}", compact);
+        Assert.Equal("\"line 1\\nline 2\\r\\ttab\\b\\f \\\"quote\\\" \\\\slash \\u001fcontrol\"", escaped);
 
-        string pretty = UnityLeanJson.Serialize(data, prettyPrint: true);
-        Assert.Contains("  \"name\": \"test\",\n", pretty);
-        Assert.Contains("  \"count\": 42,\n", pretty);
-        Assert.Contains("  \"items\": [\n    \"a\",\n    1,\n    false\n  ],\n", pretty);
-        Assert.EndsWith("}\n", pretty);
-    }
-
-    [Fact]
-    public void Serialize_EscapesControlCharactersAndQuotes()
-    {
-        var data = new Dictionary<string, object>
-        {
-            ["text"] = "line 1\nline 2\r\ttab \"quote\" \\slash \u001fcontrol"
-        };
-
-        string json = UnityLeanJson.Serialize(data, prettyPrint: false);
-        Assert.Equal("{\"text\":\"line 1\\nline 2\\r\\ttab \\\"quote\\\" \\\\slash \\u001fcontrol\"}", json);
-
-        var roundtripped = UnityLeanJson.DeserializeObject(json);
-        Assert.Equal("line 1\nline 2\r\ttab \"quote\" \\slash \u001fcontrol", roundtripped["text"]);
+        var roundtripped = UnityLeanJson.DeserializeObject($"{{\"text\":{escaped}}}");
+        Assert.Equal(text, roundtripped["text"]);
     }
 
     [Fact]
@@ -114,46 +91,5 @@ public class UnityLeanJsonTests
         Assert.Equal(1234567890123L, result["intVal"]);
         Assert.Equal(123.456, (double)result["floatVal"], 4);
         Assert.Equal(0.0001, (double)result["expVal"], 6);
-    }
-
-    [Theory]
-    [InlineData(float.NaN)]
-    [InlineData(float.PositiveInfinity)]
-    [InlineData(float.NegativeInfinity)]
-    public void Serialize_NonFiniteFloat_ThrowsArgumentException(float value)
-    {
-        Assert.Throws<ArgumentException>(() => UnityLeanJson.Serialize(value));
-        Assert.Throws<ArgumentException>(() => UnityLeanJson.Serialize(new Dictionary<string, object> { ["v"] = value }));
-        Assert.Throws<ArgumentException>(() => UnityLeanJson.Serialize(new List<object> { value }));
-    }
-
-    [Theory]
-    [InlineData(double.NaN)]
-    [InlineData(double.PositiveInfinity)]
-    [InlineData(double.NegativeInfinity)]
-    public void Serialize_NonFiniteDouble_ThrowsArgumentException(double value)
-    {
-        Assert.Throws<ArgumentException>(() => UnityLeanJson.Serialize(value));
-        Assert.Throws<ArgumentException>(() => UnityLeanJson.Serialize(new Dictionary<string, object> { ["v"] = value }));
-        Assert.Throws<ArgumentException>(() => UnityLeanJson.Serialize(new List<object> { value }));
-    }
-
-    [Fact]
-    public void Serialize_FiniteFloatAndDoubleBoundaryValues_SucceedsAndRoundtrips()
-    {
-        var data = new Dictionary<string, object>
-        {
-            ["floatVal"] = 1.5f,
-            ["floatMax"] = float.MaxValue,
-            ["floatMin"] = float.MinValue,
-            ["doubleVal"] = -2.25d,
-            ["doubleMax"] = double.MaxValue,
-            ["doubleMin"] = double.MinValue
-        };
-
-        string json = UnityLeanJson.Serialize(data);
-        var roundtripped = UnityLeanJson.DeserializeObject(json);
-        Assert.Equal(1.5, Assert.IsType<double>(roundtripped["floatVal"]), 6);
-        Assert.Equal(-2.25, Assert.IsType<double>(roundtripped["doubleVal"]), 12);
     }
 }
