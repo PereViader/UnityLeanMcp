@@ -96,43 +96,6 @@ namespace UnityLeanMcp
             return false;
         }
 
-        public static void MarkInterrupted(string operationKind, string resultFilePath, string message, string targetOperationId = null)
-        {
-            var operation = UnityCommandGate.ReadSnapshot();
-            string opId = targetOperationId ?? operation?.OperationId;
-            if (string.IsNullOrEmpty(opId))
-            {
-                return;
-            }
-            if (operation != null && operation.Kind != operationKind && targetOperationId == null)
-            {
-                return;
-            }
-
-            try
-            {
-                var result = new UnityOperationResult
-                {
-                    operationId = opId,
-                    success = false,
-                    interrupted = true,
-                    message = message,
-                    duration = 0,
-                    payload = null,
-                    logs = null
-                };
-                UnityCommandGate.PublishResult(operationKind, opId, resultFilePath, JsonUtility.ToJson(result, false));
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError($"UnityLeanMcp: Failed to persist interrupted {operationKind} result: {ex}");
-            }
-            finally
-            {
-                ReleaseActiveOperation(opId);
-            }
-        }
-
         public static void Execute(
             string operationId,
             string operationKind,

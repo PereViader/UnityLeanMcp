@@ -519,6 +519,54 @@ public partial class UnityProcessManager
         progressValue = Math.Min(9, progressValue + 1);
     }
 
+    private const int WindowsSharingViolationHResult = unchecked((int)0x80070020);
+    private const int WindowsLockViolationHResult = unchecked((int)0x80070021);
+    private const int LinuxEAgainErrno = 11;
+    private const int MacOsEAgainErrno = 35;
+
+    internal static bool IsStartupLockContention(IOException ex) =>
+        IsStartupLockContention(
+            ex,
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsLinux(),
+            OperatingSystem.IsMacOS());
+
+    internal static bool IsStartupLockContention(
+        IOException ex,
+        bool isWindows,
+        bool isLinux,
+        bool isMacOS)
+    {
+        if (isWindows)
+        {
+            return ex.HResult == WindowsSharingViolationHResult ||
+                   ex.HResult == WindowsLockViolationHResult;
+        }
+
+        if (isLinux)
+        {
+            return ex.HResult == LinuxEAgainErrno;
+        }
+
+        if (isMacOS)
+        {
+            return ex.HResult == MacOsEAgainErrno;
+        }
+
+        return false;
+    }
+
+    private FileStream OpenStartupLockFile() =>
+        StartupLockOpener != null
+            ? StartupLockOpener(_pathResolver.StartupLockFile)
+            : new FileStream(
+                _pathResolver.StartupLockFile,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                bufferSize: 4096,
+                options: FileOptions.SequentialScan);
+
     private async Task<FileStream> AcquireStartupLockAsync(
         IProgress<ProgressNotificationValue>? progress,
         CancellationToken cancellationToken)
@@ -532,20 +580,9 @@ public partial class UnityProcessManager
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                return new FileStream(
-                    _pathResolver.StartupLockFile,
-                    FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite,
-                    FileShare.None,
-                    bufferSize: 4096,
-                    options: FileOptions.SequentialScan);
+                return OpenStartupLockFile();
             }
-            catch (IOException) when (File.Exists(_pathResolver.StartupLockFile))
-            {
-                ReportLockContentionProgress(progress, ref waitStopwatch, ref lastProgressReport);
-                await Task.Delay(100, cancellationToken);
-            }
-            catch (UnauthorizedAccessException) when (File.Exists(_pathResolver.StartupLockFile))
+            catch (IOException ex) when (IsStartupLockContention(ex))
             {
                 ReportLockContentionProgress(progress, ref waitStopwatch, ref lastProgressReport);
                 await Task.Delay(100, cancellationToken);

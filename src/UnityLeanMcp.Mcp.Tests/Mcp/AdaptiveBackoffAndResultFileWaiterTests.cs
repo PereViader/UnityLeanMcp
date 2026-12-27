@@ -46,7 +46,8 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
         string target = Path.Combine(_tempDir, "unity_test_abc.json");
         string staging = Path.Combine(_tempDir, "unity_test_abc.tmp");
 
-        using var waiter = new ResultFileWaiter(target);
+        using var pool = new ResultFileWatcherPool();
+        using var waiter = pool.CreateWaiter(target);
         waiter.ConsumeSignal();
 
         var sw = Stopwatch.StartNew();
@@ -65,7 +66,8 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
     public async Task ResultFileWaiter_IgnoresUnrelatedFilesAndHonorsCancellation()
     {
         string target = Path.Combine(_tempDir, "unity_test_target.json");
-        using var waiter = new ResultFileWaiter(target);
+        using var pool = new ResultFileWatcherPool();
+        using var waiter = pool.CreateWaiter(target);
         waiter.ConsumeSignal();
 
         using var cts = new CancellationTokenSource(120);
@@ -80,7 +82,8 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
     public async Task ResultFileWaiter_FallsBackWhenDirectoryMissing()
     {
         string target = Path.Combine(_tempDir, "missing", "unity_test_missing.json");
-        using var waiter = new ResultFileWaiter(target);
+        using var pool = new ResultFileWatcherPool();
+        using var waiter = pool.CreateWaiter(target);
 
         Assert.False(waiter.IsWatching);
 
@@ -745,6 +748,5 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
         public string GetUnityMode(int? pid = null) => "Batchmode";
         public Task EnsureUnityRunningAsync(IProgress<ProgressNotificationValue>? progress = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task<bool> StopUnityAsync(bool force = false, CancellationToken cancellationToken = default) => Task.FromResult(true);
-        public Task<bool> StopUnityAsync(CancellationToken cancellationToken) => Task.FromResult(true);
     }
 }

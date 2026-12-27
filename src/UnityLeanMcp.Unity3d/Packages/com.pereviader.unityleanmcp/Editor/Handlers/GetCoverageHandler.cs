@@ -39,7 +39,7 @@ namespace UnityLeanMcp
             }
             catch (Exception ex)
             {
-                writer.WriteLine($"ERROR: Invalid JSON for GetCoverageArgs: {ex.Message}");
+                writer.WriteLine($"ERROR: Invalid JSON for GetCoverageArgs: {ProtocolCodec.EscapeLine(ex.Message)}");
                 return;
             }
 
@@ -117,7 +117,7 @@ namespace UnityLeanMcp
             }
             catch (Exception ex)
             {
-                writer.WriteLine($"FAILURE Could not verify whether coverage matches current compilation inputs: {ex.Message} Run 'unity_test' with coverage: true to measure the current code.");
+                writer.WriteLine($"FAILURE Could not verify whether coverage matches current compilation inputs: {ProtocolCodec.EscapeLine(ex.Message)} Run 'unity_test' with coverage: true to measure the current code.");
                 return;
             }
 

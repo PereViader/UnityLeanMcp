@@ -17,13 +17,17 @@ if [ -d "$BUILD_DIR" ]; then
 fi
 mkdir -p "$BUILD_DIR"
 
-# 2. Copy the contents of the package source into the build folder (excluding MCP~)
+# 2. Copy the contents of the package source into the build folder (excluding MCP~ and staging/backup dirs)
 echo "Copying package contents..."
 shopt -s dotglob nullglob
 for item in "$PACKAGE_SRC"/*; do
-  if [ "$(basename "$item")" != "MCP~" ]; then
-    cp -R "$item" "$BUILD_DIR/"
-  fi
+  name="$(basename "$item")"
+  case "$name" in
+    [Mm][Cc][Pp]~|.mcp-stage.*|*.previous~)
+      continue
+      ;;
+  esac
+  cp -R "$item" "$BUILD_DIR/"
 done
 shopt -u dotglob nullglob
 
@@ -62,7 +66,7 @@ fi
 # Stage a complete replacement before touching the installed package. Directory
 # renames either succeed or leave the old installation available for recovery.
 echo "Syncing newly built binaries to $PACKAGE_SRC/MCP~..."
-staging="$(mktemp -d "$PACKAGE_SRC/.mcp-stage.XXXXXX~")"
+staging="$(mktemp -d "$PACKAGE_SRC/.mcp-stage.XXXXXX")"
 backup="$staging.previous~"
 trap 'rm -rf "$staging"' EXIT
 cp -R "$BUILD_DIR/MCP~/." "$staging/"

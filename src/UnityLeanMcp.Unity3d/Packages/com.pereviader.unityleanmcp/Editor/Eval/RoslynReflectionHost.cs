@@ -12,49 +12,210 @@ namespace UnityLeanMcp
     {
         internal sealed class InitializationState
         {
-            public bool IsSupported;
-            public string UnsupportedReason = "";
+            public readonly bool IsSupported;
+            public readonly string UnsupportedReason;
 
-            public Assembly CodeAnalysisAssembly;
-            public Assembly CSharpAssembly;
-            public string RoslynDirectory;
+            public readonly Assembly CodeAnalysisAssembly;
+            public readonly string RoslynDirectory;
 
-            public MethodInfo ParseTextMethod;
-            public MethodInfo CreateFromFileMethod;
-            public MethodInfo CreateCompilationMethod;
-            public MethodInfo AddSyntaxTreesMethod;
-            public MethodInfo EmitMethod;
-            public MethodInfo GetRootMethod;
-            public MethodInfo DescendantNodesMethod;
+            public readonly MethodInfo ParseTextMethod;
+            public readonly MethodInfo CreateFromFileMethod;
+            public readonly MethodInfo CreateCompilationMethod;
+            public readonly MethodInfo AddSyntaxTreesMethod;
+            public readonly MethodInfo EmitMethod;
+            public readonly MethodInfo GetRootMethod;
+            public readonly MethodInfo DescendantNodesMethod;
 
-            public object[] ParseTextDefaultArgsTemplate;
-            public object[] CreateFromFileDefaultArgsTemplate;
-            public object[] EmitDefaultArgsTemplate;
-            public object[] GetRootInvokeArgs;
-            public object[] DescendantNodesInvokeArgs;
+            public readonly object[] ParseTextDefaultArgsTemplate;
+            public readonly object[] CreateFromFileDefaultArgsTemplate;
+            public readonly object[] EmitDefaultArgsTemplate;
+            public readonly object[] GetRootInvokeArgs;
+            public readonly object[] DescendantNodesInvokeArgs;
 
-            public PropertyInfo EmitResultSuccessProperty;
-            public PropertyInfo EmitResultDiagnosticsProperty;
-            public PropertyInfo SyntaxNodeSpanProperty;
-            public PropertyInfo SyntaxNodeParentProperty;
-            public PropertyInfo TextSpanStartProperty;
-            public PropertyInfo TextSpanLengthProperty;
-            public PropertyInfo ReturnStatementExpressionProperty;
-            public PropertyInfo MethodDeclarationIdentifierProperty;
+            public readonly PropertyInfo EmitResultSuccessProperty;
+            public readonly PropertyInfo EmitResultDiagnosticsProperty;
+            public readonly PropertyInfo SyntaxNodeSpanProperty;
+            public readonly PropertyInfo SyntaxNodeParentProperty;
+            public readonly PropertyInfo TextSpanStartProperty;
+            public readonly PropertyInfo TextSpanLengthProperty;
+            public readonly PropertyInfo ReturnStatementExpressionProperty;
+            public readonly PropertyInfo MethodDeclarationIdentifierProperty;
 
-            public Type CompilationType;
-            public Type CompilationOptionsType;
-            public Type SyntaxTreeType;
-            public Type SyntaxTreeBaseType;
-            public Type MetadataReferenceType;
-            public Type UsingDirectiveSyntaxType;
-            public Type ReturnStatementSyntaxType;
-            public Type MethodDeclarationSyntaxType;
-            public Type SimpleLambdaExpressionSyntaxType;
-            public Type ParenthesizedLambdaExpressionSyntaxType;
-            public Type AnonymousMethodExpressionSyntaxType;
-            public Type LocalFunctionStatementSyntaxType;
-            public object CompilationOptions;
+            public readonly Type CompilationType;
+            public readonly Type SyntaxTreeType;
+            public readonly Type SyntaxTreeBaseType;
+            public readonly Type MetadataReferenceType;
+            public readonly Type UsingDirectiveSyntaxType;
+            public readonly Type ReturnStatementSyntaxType;
+            public readonly Type MethodDeclarationSyntaxType;
+            public readonly Type SimpleLambdaExpressionSyntaxType;
+            public readonly Type ParenthesizedLambdaExpressionSyntaxType;
+            public readonly Type AnonymousMethodExpressionSyntaxType;
+            public readonly Type LocalFunctionStatementSyntaxType;
+            public readonly object CompilationOptions;
+
+            internal InitializationState(string dataPath)
+            {
+                UnsupportedReason = "";
+
+                try
+                {
+                    if (string.IsNullOrEmpty(dataPath) || !Directory.Exists(dataPath))
+                    {
+                        UnsupportedReason = "EditorApplication.applicationContentsPath is invalid or does not exist.";
+                        return;
+                    }
+
+                    string roslynDir = null;
+                    Assembly loadedCodeAnalysis = null;
+                    Assembly loadedCSharp = null;
+                    foreach (var dir in GetCandidateDirectories(dataPath))
+                    {
+                        string codeAnalysisPath = Path.Combine(dir, "Microsoft.CodeAnalysis.dll");
+                        string csharpPath = Path.Combine(dir, "Microsoft.CodeAnalysis.CSharp.dll");
+                        if (Directory.Exists(dir) && File.Exists(codeAnalysisPath) && File.Exists(csharpPath))
+                        {
+                            try
+                            {
+                                LoadOptionalDependency(dir, "System.Collections.Immutable.dll");
+                                LoadOptionalDependency(dir, "System.Reflection.Metadata.dll");
+                                var caAsm = UnityRuntimeCompat.LoadAssemblyFromPath(codeAnalysisPath);
+                                var csAsm = UnityRuntimeCompat.LoadAssemblyFromPath(csharpPath);
+                                if (caAsm != null && csAsm != null)
+                                {
+                                    roslynDir = dir;
+                                    loadedCodeAnalysis = caAsm;
+                                    loadedCSharp = csAsm;
+                                    break;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+
+                    if (roslynDir == null)
+                    {
+                        UnsupportedReason = "Roslyn compiler assemblies (Microsoft.CodeAnalysis.CSharp.dll) could not be found or loaded in the Unity Editor installation.";
+                        return;
+                    }
+
+                    RoslynDirectory = NormalizeDirectoryPrefix(roslynDir);
+                    CodeAnalysisAssembly = loadedCodeAnalysis;
+                    Assembly csharpAssembly = loadedCSharp;
+
+                    SyntaxTreeType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree");
+                    SyntaxTreeBaseType = CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.SyntaxTree");
+                    CompilationType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilation");
+                    Type compilationOptionsType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions");
+                    MetadataReferenceType = CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.MetadataReference");
+                    var outputKindEnum = CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.OutputKind");
+
+                    if (SyntaxTreeType == null || SyntaxTreeBaseType == null || CompilationType == null || compilationOptionsType == null || MetadataReferenceType == null || outputKindEnum == null)
+                    {
+                        UnsupportedReason = "Failed to resolve required Roslyn reflection types.";
+                        return;
+                    }
+
+                    ParseTextMethod = FindParseTextMethod(SyntaxTreeType);
+                    CreateFromFileMethod = FindCreateFromFileMethod(MetadataReferenceType);
+                    CompilationOptions = CreateCompilationOptions(compilationOptionsType, outputKindEnum);
+                    CreateCompilationMethod = FindCreateCompilationMethod(CompilationType, compilationOptionsType);
+                    AddSyntaxTreesMethod = FindAddSyntaxTreesMethod(CompilationType, SyntaxTreeBaseType);
+                    EmitMethod = FindEmitMethod(CompilationType);
+
+                    if (ParseTextMethod == null || CreateFromFileMethod == null || CompilationOptions == null || CreateCompilationMethod == null || AddSyntaxTreesMethod == null || EmitMethod == null)
+                    {
+                        UnsupportedReason = "Could not bind all required Roslyn methods.";
+                        return;
+                    }
+
+                    ParseTextDefaultArgsTemplate = BuildDefaultArgumentTemplate(ParseTextMethod);
+                    CreateFromFileDefaultArgsTemplate = BuildDefaultArgumentTemplate(CreateFromFileMethod);
+                    EmitDefaultArgsTemplate = BuildDefaultArgumentTemplate(EmitMethod);
+
+                    Type emitResultType = EmitMethod.ReturnType;
+                    EmitResultSuccessProperty = emitResultType != null ? emitResultType.GetProperty("Success") : null;
+                    EmitResultDiagnosticsProperty = emitResultType != null ? emitResultType.GetProperty("Diagnostics") : null;
+
+                    GetRootMethod = FindGetRootMethod(SyntaxTreeType);
+                    if (GetRootMethod != null)
+                    {
+                        GetRootInvokeArgs = GetRootMethod.GetParameters().Length == 1
+                            ? new object[] { CancellationToken.None }
+                            : null;
+                    }
+
+                    Type syntaxNodeType = CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.SyntaxNode");
+                    if (syntaxNodeType != null)
+                    {
+                        DescendantNodesMethod = FindDescendantNodesMethod(syntaxNodeType);
+                        if (DescendantNodesMethod != null)
+                        {
+                            DescendantNodesInvokeArgs = DescendantNodesMethod.GetParameters().Length == 2
+                                ? new object[] { null, false }
+                                : null;
+                        }
+
+                        SyntaxNodeSpanProperty = syntaxNodeType.GetProperty("Span");
+                        SyntaxNodeParentProperty = syntaxNodeType.GetProperty("Parent");
+                        if (SyntaxNodeSpanProperty != null)
+                        {
+                            Type textSpanType = SyntaxNodeSpanProperty.PropertyType;
+                            TextSpanStartProperty = textSpanType.GetProperty("Start");
+                            TextSpanLengthProperty = textSpanType.GetProperty("Length");
+                        }
+                    }
+
+                    UsingDirectiveSyntaxType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax");
+                    ReturnStatementSyntaxType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.ReturnStatementSyntax");
+                    MethodDeclarationSyntaxType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax");
+                    SimpleLambdaExpressionSyntaxType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.SimpleLambdaExpressionSyntax");
+                    ParenthesizedLambdaExpressionSyntaxType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.ParenthesizedLambdaExpressionSyntax");
+                    AnonymousMethodExpressionSyntaxType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousMethodExpressionSyntax");
+                    LocalFunctionStatementSyntaxType = csharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax");
+                    ReturnStatementExpressionProperty = ReturnStatementSyntaxType != null ? ReturnStatementSyntaxType.GetProperty("Expression") : null;
+                    MethodDeclarationIdentifierProperty = MethodDeclarationSyntaxType != null ? MethodDeclarationSyntaxType.GetProperty("Identifier") : null;
+
+                    if (!HasRequiredSyntaxMembers(this))
+                    {
+                        UnsupportedReason = "Could not bind all required Roslyn syntax reflection members.";
+                        return;
+                    }
+
+                    try
+                    {
+                        string testPath = UnityRuntimeCompat.GetLoadedAssemblyPath(typeof(object).Assembly);
+                        if (string.IsNullOrEmpty(testPath) && UnityRuntimeCompat.IsCoreClrRuntime)
+                        {
+                            string runtimeDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+                            if (!string.IsNullOrEmpty(runtimeDir))
+                            {
+                                testPath = Path.Combine(runtimeDir, "System.Private.CoreLib.dll");
+                            }
+                        }
+                        if (!string.IsNullOrEmpty(testPath) && File.Exists(testPath))
+                        {
+                            var testRef = InvokeCreateFromFile(CreateFromFileMethod, CreateFromFileDefaultArgsTemplate, testPath);
+                            if (testRef == null)
+                            {
+                                UnsupportedReason = "MetadataReference.CreateFromFile returned null.";
+                                return;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        UnsupportedReason = "MetadataReference.CreateFromFile failed: " + ex.Message;
+                        return;
+                    }
+
+                    IsSupported = true;
+                }
+                catch (Exception ex)
+                {
+                    UnsupportedReason = "Exception initializing Roslyn compiler: " + ex.Message;
+                }
+            }
         }
 
         private sealed class CachedMetadataReference
@@ -73,118 +234,105 @@ namespace UnityLeanMcp
             new ConcurrentDictionary<string, CachedMetadataReference>(RealPathResolver.PathComparer);
 
         private static readonly object s_Lock = new object();
-        private static bool s_Initialized;
-        private static bool s_IsSupported;
-        private static string s_UnsupportedReason = "";
+        private static InitializationState s_State;
+        private static string s_LastUnsupportedReason = "";
 
         internal static int CachedMetadataReferenceCount => s_MetadataReferenceCache.Count;
+        internal static InitializationState CurrentState => Volatile.Read(ref s_State);
 
-        internal static Assembly CodeAnalysisAssembly { get; private set; }
-        internal static string RoslynDirectory { get; private set; }
-        internal static MethodInfo ParseTextMethod { get; private set; }
-        internal static MethodInfo CreateFromFileMethod { get; private set; }
-        internal static MethodInfo CreateCompilationMethod { get; private set; }
-        internal static MethodInfo AddSyntaxTreesMethod { get; private set; }
-        internal static MethodInfo EmitMethod { get; private set; }
-        internal static MethodInfo GetRootMethod { get; private set; }
-        internal static MethodInfo DescendantNodesMethod { get; private set; }
-        internal static object[] ParseTextDefaultArgsTemplate { get; private set; }
-        internal static object[] CreateFromFileDefaultArgsTemplate { get; private set; }
-        internal static object[] EmitDefaultArgsTemplate { get; private set; }
-        internal static object[] GetRootInvokeArgs { get; private set; }
-        internal static object[] DescendantNodesInvokeArgs { get; private set; }
-        internal static PropertyInfo EmitResultSuccessProperty { get; private set; }
-        internal static PropertyInfo EmitResultDiagnosticsProperty { get; private set; }
-        internal static PropertyInfo SyntaxNodeSpanProperty { get; private set; }
-        internal static PropertyInfo SyntaxNodeParentProperty { get; private set; }
-        internal static PropertyInfo TextSpanStartProperty { get; private set; }
-        internal static PropertyInfo TextSpanLengthProperty { get; private set; }
-        internal static PropertyInfo ReturnStatementExpressionProperty { get; private set; }
-        internal static PropertyInfo MethodDeclarationIdentifierProperty { get; private set; }
-        internal static Type CompilationType { get; private set; }
-        internal static Type SyntaxTreeType { get; private set; }
-        internal static Type SyntaxTreeBaseType { get; private set; }
-        internal static Type MetadataReferenceType { get; private set; }
-        internal static Type UsingDirectiveSyntaxType { get; private set; }
-        internal static Type ReturnStatementSyntaxType { get; private set; }
-        internal static Type MethodDeclarationSyntaxType { get; private set; }
-        internal static Type SimpleLambdaExpressionSyntaxType { get; private set; }
-        internal static Type ParenthesizedLambdaExpressionSyntaxType { get; private set; }
-        internal static Type AnonymousMethodExpressionSyntaxType { get; private set; }
-        internal static Type LocalFunctionStatementSyntaxType { get; private set; }
-        internal static object CompilationOptions { get; private set; }
+        internal static Assembly CodeAnalysisAssembly => Volatile.Read(ref s_State)?.CodeAnalysisAssembly;
+        internal static string RoslynDirectory => Volatile.Read(ref s_State)?.RoslynDirectory;
+        internal static MethodInfo ParseTextMethod => Volatile.Read(ref s_State)?.ParseTextMethod;
+        internal static MethodInfo CreateFromFileMethod => Volatile.Read(ref s_State)?.CreateFromFileMethod;
+        internal static MethodInfo CreateCompilationMethod => Volatile.Read(ref s_State)?.CreateCompilationMethod;
+        internal static MethodInfo AddSyntaxTreesMethod => Volatile.Read(ref s_State)?.AddSyntaxTreesMethod;
+        internal static MethodInfo EmitMethod => Volatile.Read(ref s_State)?.EmitMethod;
+        internal static MethodInfo GetRootMethod => Volatile.Read(ref s_State)?.GetRootMethod;
+        internal static MethodInfo DescendantNodesMethod => Volatile.Read(ref s_State)?.DescendantNodesMethod;
+        internal static object[] ParseTextDefaultArgsTemplate => Volatile.Read(ref s_State)?.ParseTextDefaultArgsTemplate;
+        internal static object[] CreateFromFileDefaultArgsTemplate => Volatile.Read(ref s_State)?.CreateFromFileDefaultArgsTemplate;
+        internal static object[] EmitDefaultArgsTemplate => Volatile.Read(ref s_State)?.EmitDefaultArgsTemplate;
+        internal static object[] GetRootInvokeArgs => Volatile.Read(ref s_State)?.GetRootInvokeArgs;
+        internal static object[] DescendantNodesInvokeArgs => Volatile.Read(ref s_State)?.DescendantNodesInvokeArgs;
+        internal static PropertyInfo EmitResultSuccessProperty => Volatile.Read(ref s_State)?.EmitResultSuccessProperty;
+        internal static PropertyInfo EmitResultDiagnosticsProperty => Volatile.Read(ref s_State)?.EmitResultDiagnosticsProperty;
+        internal static PropertyInfo SyntaxNodeSpanProperty => Volatile.Read(ref s_State)?.SyntaxNodeSpanProperty;
+        internal static PropertyInfo SyntaxNodeParentProperty => Volatile.Read(ref s_State)?.SyntaxNodeParentProperty;
+        internal static PropertyInfo TextSpanStartProperty => Volatile.Read(ref s_State)?.TextSpanStartProperty;
+        internal static PropertyInfo TextSpanLengthProperty => Volatile.Read(ref s_State)?.TextSpanLengthProperty;
+        internal static PropertyInfo ReturnStatementExpressionProperty => Volatile.Read(ref s_State)?.ReturnStatementExpressionProperty;
+        internal static PropertyInfo MethodDeclarationIdentifierProperty => Volatile.Read(ref s_State)?.MethodDeclarationIdentifierProperty;
+        internal static Type CompilationType => Volatile.Read(ref s_State)?.CompilationType;
+        internal static Type SyntaxTreeType => Volatile.Read(ref s_State)?.SyntaxTreeType;
+        internal static Type SyntaxTreeBaseType => Volatile.Read(ref s_State)?.SyntaxTreeBaseType;
+        internal static Type MetadataReferenceType => Volatile.Read(ref s_State)?.MetadataReferenceType;
+        internal static Type UsingDirectiveSyntaxType => Volatile.Read(ref s_State)?.UsingDirectiveSyntaxType;
+        internal static Type ReturnStatementSyntaxType => Volatile.Read(ref s_State)?.ReturnStatementSyntaxType;
+        internal static Type MethodDeclarationSyntaxType => Volatile.Read(ref s_State)?.MethodDeclarationSyntaxType;
+        internal static Type SimpleLambdaExpressionSyntaxType => Volatile.Read(ref s_State)?.SimpleLambdaExpressionSyntaxType;
+        internal static Type ParenthesizedLambdaExpressionSyntaxType => Volatile.Read(ref s_State)?.ParenthesizedLambdaExpressionSyntaxType;
+        internal static Type AnonymousMethodExpressionSyntaxType => Volatile.Read(ref s_State)?.AnonymousMethodExpressionSyntaxType;
+        internal static Type LocalFunctionStatementSyntaxType => Volatile.Read(ref s_State)?.LocalFunctionStatementSyntaxType;
+        internal static object CompilationOptions => Volatile.Read(ref s_State)?.CompilationOptions;
 
         public static RoslynSupportStatus GetSupportStatus()
         {
-            EnsureInitialized();
+            if (Volatile.Read(ref s_State) != null)
+            {
+                return new RoslynSupportStatus(true, "");
+            }
+
             lock (s_Lock)
             {
-                return new RoslynSupportStatus(s_IsSupported, s_UnsupportedReason);
+                InitializationState state = EnsureInitializedLocked();
+                if (state != null)
+                {
+                    return new RoslynSupportStatus(true, "");
+                }
+
+                return new RoslynSupportStatus(false, s_LastUnsupportedReason);
             }
         }
 
         internal static void EnsureInitialized()
         {
-            if (Volatile.Read(ref s_Initialized)) return;
+            if (Volatile.Read(ref s_State) != null)
+            {
+                return;
+            }
 
             lock (s_Lock)
             {
-                if (Volatile.Read(ref s_Initialized)) return;
+                EnsureInitializedLocked();
+            }
+        }
 
-                InitializationState state = TryInitialize();
-                if (!state.IsSupported)
-                {
-                    s_IsSupported = false;
-                    s_UnsupportedReason = state.UnsupportedReason;
-                    return;
-                }
+        private static InitializationState EnsureInitializedLocked()
+        {
+            InitializationState existing = Volatile.Read(ref s_State);
+            if (existing != null)
+            {
+                return existing;
+            }
 
-                CodeAnalysisAssembly = state.CodeAnalysisAssembly;
-                RoslynDirectory = state.RoslynDirectory;
-                ParseTextMethod = state.ParseTextMethod;
-                CreateFromFileMethod = state.CreateFromFileMethod;
-                CreateCompilationMethod = state.CreateCompilationMethod;
-                AddSyntaxTreesMethod = state.AddSyntaxTreesMethod;
-                EmitMethod = state.EmitMethod;
-                GetRootMethod = state.GetRootMethod;
-                DescendantNodesMethod = state.DescendantNodesMethod;
-                ParseTextDefaultArgsTemplate = state.ParseTextDefaultArgsTemplate;
-                CreateFromFileDefaultArgsTemplate = state.CreateFromFileDefaultArgsTemplate;
-                EmitDefaultArgsTemplate = state.EmitDefaultArgsTemplate;
-                GetRootInvokeArgs = state.GetRootInvokeArgs;
-                DescendantNodesInvokeArgs = state.DescendantNodesInvokeArgs;
-                EmitResultSuccessProperty = state.EmitResultSuccessProperty;
-                EmitResultDiagnosticsProperty = state.EmitResultDiagnosticsProperty;
-                SyntaxNodeSpanProperty = state.SyntaxNodeSpanProperty;
-                SyntaxNodeParentProperty = state.SyntaxNodeParentProperty;
-                TextSpanStartProperty = state.TextSpanStartProperty;
-                TextSpanLengthProperty = state.TextSpanLengthProperty;
-                ReturnStatementExpressionProperty = state.ReturnStatementExpressionProperty;
-                MethodDeclarationIdentifierProperty = state.MethodDeclarationIdentifierProperty;
-                CompilationType = state.CompilationType;
-                SyntaxTreeType = state.SyntaxTreeType;
-                SyntaxTreeBaseType = state.SyntaxTreeBaseType;
-                MetadataReferenceType = state.MetadataReferenceType;
-                UsingDirectiveSyntaxType = state.UsingDirectiveSyntaxType;
-                ReturnStatementSyntaxType = state.ReturnStatementSyntaxType;
-                MethodDeclarationSyntaxType = state.MethodDeclarationSyntaxType;
-                SimpleLambdaExpressionSyntaxType = state.SimpleLambdaExpressionSyntaxType;
-                ParenthesizedLambdaExpressionSyntaxType = state.ParenthesizedLambdaExpressionSyntaxType;
-                AnonymousMethodExpressionSyntaxType = state.AnonymousMethodExpressionSyntaxType;
-                LocalFunctionStatementSyntaxType = state.LocalFunctionStatementSyntaxType;
-                CompilationOptions = state.CompilationOptions;
-                s_IsSupported = true;
-                s_UnsupportedReason = "";
+            var state = new InitializationState(EditorApplication.applicationContentsPath);
+            if (!state.IsSupported)
+            {
+                s_LastUnsupportedReason = state.UnsupportedReason ?? "";
+                return null;
+            }
+
+            s_LastUnsupportedReason = "";
 
 #pragma warning disable CS8622
-                AppDomain.CurrentDomain.AssemblyResolve -= OnAssemblyResolve;
-                AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
-                AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
-                AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
+            AppDomain.CurrentDomain.AssemblyResolve -= OnAssemblyResolve;
+            AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
+            AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
+            AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
 #pragma warning restore CS8622
 
-                Volatile.Write(ref s_Initialized, true);
-            }
+            Volatile.Write(ref s_State, state);
+            return state;
         }
 
         internal static void ResetState()
@@ -195,45 +343,10 @@ namespace UnityLeanMcp
                 AppDomain.CurrentDomain.AssemblyResolve -= OnAssemblyResolve;
                 AppDomain.CurrentDomain.AssemblyLoad -= OnAssemblyLoad;
 #pragma warning restore CS8622
+                Volatile.Write(ref s_State, null);
+                s_LastUnsupportedReason = "";
                 s_MetadataReferenceCache.Clear();
                 RoslynCompilerHelper.InvalidateCompilationCache();
-                s_Initialized = false;
-                s_IsSupported = false;
-                s_UnsupportedReason = "";
-                CodeAnalysisAssembly = null;
-                RoslynDirectory = null;
-                ParseTextMethod = null;
-                CreateFromFileMethod = null;
-                CreateCompilationMethod = null;
-                AddSyntaxTreesMethod = null;
-                EmitMethod = null;
-                GetRootMethod = null;
-                DescendantNodesMethod = null;
-                ParseTextDefaultArgsTemplate = null;
-                CreateFromFileDefaultArgsTemplate = null;
-                EmitDefaultArgsTemplate = null;
-                GetRootInvokeArgs = null;
-                DescendantNodesInvokeArgs = null;
-                EmitResultSuccessProperty = null;
-                EmitResultDiagnosticsProperty = null;
-                SyntaxNodeSpanProperty = null;
-                SyntaxNodeParentProperty = null;
-                TextSpanStartProperty = null;
-                TextSpanLengthProperty = null;
-                ReturnStatementExpressionProperty = null;
-                MethodDeclarationIdentifierProperty = null;
-                CompilationType = null;
-                SyntaxTreeType = null;
-                SyntaxTreeBaseType = null;
-                MetadataReferenceType = null;
-                UsingDirectiveSyntaxType = null;
-                ReturnStatementSyntaxType = null;
-                MethodDeclarationSyntaxType = null;
-                SimpleLambdaExpressionSyntaxType = null;
-                ParenthesizedLambdaExpressionSyntaxType = null;
-                AnonymousMethodExpressionSyntaxType = null;
-                LocalFunctionStatementSyntaxType = null;
-                CompilationOptions = null;
             }
         }
 
@@ -400,11 +513,16 @@ namespace UnityLeanMcp
             return args;
         }
 
-        internal static object InvokeCreateFromFile(MethodInfo method, string path) =>
-            InvokeCreateFromFile(
+        internal static object InvokeCreateFromFile(MethodInfo method, string path)
+        {
+            InitializationState state = Volatile.Read(ref s_State);
+            return InvokeCreateFromFile(
                 method,
-                ReferenceEquals(method, CreateFromFileMethod) ? CreateFromFileDefaultArgsTemplate : null,
+                state != null && ReferenceEquals(method, state.CreateFromFileMethod)
+                    ? state.CreateFromFileDefaultArgsTemplate
+                    : null,
                 path);
+        }
 
         internal static object InvokeCreateFromFile(MethodInfo method, object[] defaultArgsTemplate, string path)
         {
@@ -441,177 +559,6 @@ namespace UnityLeanMcp
             return created;
         }
 
-        private static InitializationState TryInitialize()
-        {
-            var state = new InitializationState();
-
-            try
-            {
-                string dataPath = EditorApplication.applicationContentsPath;
-                if (string.IsNullOrEmpty(dataPath) || !Directory.Exists(dataPath))
-                {
-                    state.UnsupportedReason = "EditorApplication.applicationContentsPath is invalid or does not exist.";
-                    return state;
-                }
-
-                string roslynDir = null;
-                Assembly loadedCodeAnalysis = null;
-                Assembly loadedCSharp = null;
-                foreach (var dir in GetCandidateDirectories(dataPath))
-                {
-                    string codeAnalysisPath = Path.Combine(dir, "Microsoft.CodeAnalysis.dll");
-                    string csharpPath = Path.Combine(dir, "Microsoft.CodeAnalysis.CSharp.dll");
-                    if (Directory.Exists(dir) && File.Exists(codeAnalysisPath) && File.Exists(csharpPath))
-                    {
-                        try
-                        {
-                            LoadOptionalDependency(dir, "System.Collections.Immutable.dll");
-                            LoadOptionalDependency(dir, "System.Reflection.Metadata.dll");
-                            var caAsm = UnityRuntimeCompat.LoadAssemblyFromPath(codeAnalysisPath);
-                            var csAsm = UnityRuntimeCompat.LoadAssemblyFromPath(csharpPath);
-                            if (caAsm != null && csAsm != null)
-                            {
-                                roslynDir = dir;
-                                loadedCodeAnalysis = caAsm;
-                                loadedCSharp = csAsm;
-                                break;
-                            }
-                        }
-                        catch { }
-                    }
-                }
-
-                if (roslynDir == null)
-                {
-                    state.UnsupportedReason = "Roslyn compiler assemblies (Microsoft.CodeAnalysis.CSharp.dll) could not be found or loaded in the Unity Editor installation.";
-                    return state;
-                }
-
-                state.RoslynDirectory = NormalizeDirectoryPrefix(roslynDir);
-                state.CodeAnalysisAssembly = loadedCodeAnalysis;
-                state.CSharpAssembly = loadedCSharp;
-
-                if (state.CodeAnalysisAssembly == null || state.CSharpAssembly == null)
-                {
-                    state.UnsupportedReason = "Failed to load Microsoft.CodeAnalysis or Microsoft.CodeAnalysis.CSharp assemblies.";
-                    return state;
-                }
-
-                state.SyntaxTreeType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree");
-                state.SyntaxTreeBaseType = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.SyntaxTree");
-                state.CompilationType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilation");
-                state.CompilationOptionsType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions");
-                state.MetadataReferenceType = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.MetadataReference");
-                var outputKindEnum = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.OutputKind");
-
-                if (state.SyntaxTreeType == null || state.SyntaxTreeBaseType == null || state.CompilationType == null || state.CompilationOptionsType == null || state.MetadataReferenceType == null || outputKindEnum == null)
-                {
-                    state.UnsupportedReason = "Failed to resolve required Roslyn reflection types.";
-                    return state;
-                }
-
-                state.ParseTextMethod = FindParseTextMethod(state.SyntaxTreeType);
-                state.CreateFromFileMethod = FindCreateFromFileMethod(state.MetadataReferenceType);
-                state.CompilationOptions = CreateCompilationOptions(state.CompilationOptionsType, outputKindEnum);
-                state.CreateCompilationMethod = FindCreateCompilationMethod(state.CompilationType, state.CompilationOptionsType);
-                state.AddSyntaxTreesMethod = FindAddSyntaxTreesMethod(state.CompilationType, state.SyntaxTreeBaseType);
-                state.EmitMethod = FindEmitMethod(state.CompilationType);
-
-                if (state.ParseTextMethod == null || state.CreateFromFileMethod == null || state.CompilationOptions == null || state.CreateCompilationMethod == null || state.AddSyntaxTreesMethod == null || state.EmitMethod == null)
-                {
-                    state.UnsupportedReason = "Could not bind all required Roslyn methods.";
-                    return state;
-                }
-
-                state.ParseTextDefaultArgsTemplate = BuildDefaultArgumentTemplate(state.ParseTextMethod);
-                state.CreateFromFileDefaultArgsTemplate = BuildDefaultArgumentTemplate(state.CreateFromFileMethod);
-                state.EmitDefaultArgsTemplate = BuildDefaultArgumentTemplate(state.EmitMethod);
-
-                Type emitResultType = state.EmitMethod.ReturnType;
-                state.EmitResultSuccessProperty = emitResultType != null ? emitResultType.GetProperty("Success") : null;
-                state.EmitResultDiagnosticsProperty = emitResultType != null ? emitResultType.GetProperty("Diagnostics") : null;
-
-                state.GetRootMethod = FindGetRootMethod(state.SyntaxTreeType);
-                if (state.GetRootMethod != null)
-                {
-                    state.GetRootInvokeArgs = state.GetRootMethod.GetParameters().Length == 1
-                        ? new object[] { CancellationToken.None }
-                        : null;
-                }
-
-                Type syntaxNodeType = state.CodeAnalysisAssembly.GetType("Microsoft.CodeAnalysis.SyntaxNode");
-                if (syntaxNodeType != null)
-                {
-                    state.DescendantNodesMethod = FindDescendantNodesMethod(syntaxNodeType);
-                    if (state.DescendantNodesMethod != null)
-                    {
-                        state.DescendantNodesInvokeArgs = state.DescendantNodesMethod.GetParameters().Length == 2
-                            ? new object[] { null, false }
-                            : null;
-                    }
-
-                    state.SyntaxNodeSpanProperty = syntaxNodeType.GetProperty("Span");
-                    state.SyntaxNodeParentProperty = syntaxNodeType.GetProperty("Parent");
-                    if (state.SyntaxNodeSpanProperty != null)
-                    {
-                        Type textSpanType = state.SyntaxNodeSpanProperty.PropertyType;
-                        state.TextSpanStartProperty = textSpanType.GetProperty("Start");
-                        state.TextSpanLengthProperty = textSpanType.GetProperty("Length");
-                    }
-                }
-
-                state.UsingDirectiveSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.UsingDirectiveSyntax");
-                state.ReturnStatementSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.ReturnStatementSyntax");
-                state.MethodDeclarationSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax");
-                state.SimpleLambdaExpressionSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.SimpleLambdaExpressionSyntax");
-                state.ParenthesizedLambdaExpressionSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.ParenthesizedLambdaExpressionSyntax");
-                state.AnonymousMethodExpressionSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousMethodExpressionSyntax");
-                state.LocalFunctionStatementSyntaxType = state.CSharpAssembly.GetType("Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax");
-                state.ReturnStatementExpressionProperty = state.ReturnStatementSyntaxType != null ? state.ReturnStatementSyntaxType.GetProperty("Expression") : null;
-                state.MethodDeclarationIdentifierProperty = state.MethodDeclarationSyntaxType != null ? state.MethodDeclarationSyntaxType.GetProperty("Identifier") : null;
-
-                if (!HasRequiredSyntaxMembers(state))
-                {
-                    state.UnsupportedReason = "Could not bind all required Roslyn syntax reflection members.";
-                    return state;
-                }
-
-                try
-                {
-                    string testPath = UnityRuntimeCompat.GetLoadedAssemblyPath(typeof(object).Assembly);
-                    if (string.IsNullOrEmpty(testPath) && UnityRuntimeCompat.IsCoreClrRuntime)
-                    {
-                        string runtimeDir = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
-                        if (!string.IsNullOrEmpty(runtimeDir))
-                        {
-                            testPath = Path.Combine(runtimeDir, "System.Private.CoreLib.dll");
-                        }
-                    }
-                    if (!string.IsNullOrEmpty(testPath) && File.Exists(testPath))
-                    {
-                        var testRef = InvokeCreateFromFile(state.CreateFromFileMethod, state.CreateFromFileDefaultArgsTemplate, testPath);
-                        if (testRef == null)
-                        {
-                            state.UnsupportedReason = "MetadataReference.CreateFromFile returned null.";
-                            return state;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    state.UnsupportedReason = "MetadataReference.CreateFromFile failed: " + ex.Message;
-                    return state;
-                }
-
-                state.IsSupported = true;
-                return state;
-            }
-            catch (Exception ex)
-            {
-                state.UnsupportedReason = "Exception initializing Roslyn compiler: " + ex.Message;
-                return state;
-            }
-        }
 
         private static void LoadOptionalDependency(string dir, string fileName)
         {

@@ -510,22 +510,34 @@ namespace UnityLeanMcp
 
         private static void BeginAttemptRestoration(string runId, CoverageAttempt attempt)
         {
-            attempt.terminalResultClaimed = true;
+            if (!attempt.terminalResultClaimed)
+            {
+                attempt.terminalResultClaimed = true;
+                WriteCoverageAttempt(attempt);
+            }
             if (attempt.testCompleted && attempt.runnerStarted)
             {
+                string captureStatus;
+                string captureMessage;
                 try
                 {
                     bool captured = CaptureCoverage(runId);
-                    attempt.captureStatus = captured ? CoverageCompletionOutcome.AvailableStatus : CoverageCompletionOutcome.UnavailableStatus;
-                    attempt.captureMessage = captured
+                    captureStatus = captured ? CoverageCompletionOutcome.AvailableStatus : CoverageCompletionOutcome.UnavailableStatus;
+                    captureMessage = captured
                         ? "Coverage report captured for the completed test run."
                         : "Coverage counters were unavailable when the test run completed.";
                 }
                 catch (Exception ex)
                 {
-                    attempt.captureStatus = CoverageCompletionOutcome.UnavailableStatus;
-                    attempt.captureMessage = "Coverage capture failed: " + ex.Message;
+                    captureStatus = CoverageCompletionOutcome.UnavailableStatus;
+                    captureMessage = "Coverage capture failed: " + ex.Message;
                 }
+                // Re-read so persisted flags written by CaptureCoverage (notably
+                // captureAttempted) or compilation callbacks are not erased below.
+                attempt = ReadMatchingAttempt(runId) ?? attempt;
+                attempt.terminalResultClaimed = true;
+                attempt.captureStatus = captureStatus;
+                attempt.captureMessage = captureMessage;
             }
             else
             {

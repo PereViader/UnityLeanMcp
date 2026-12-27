@@ -34,7 +34,7 @@ namespace UnityLeanMcp
 #if UNITY_2023_1_OR_NEWER
                 docs = UnityEngine.Object.FindObjectsByType<UIDocument>(FindObjectsInactive.Include, FindObjectsSortMode.None);
 #else
-                docs = UnityEngine.Object.FindObjectsOfType<UIDocument>();
+                docs = UnityEngine.Object.FindObjectsOfType<UIDocument>(true);
 #endif
             }
             catch { }

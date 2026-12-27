@@ -28,7 +28,7 @@ public sealed class UnityClientCancellationTests
             poller);
 
         using var cancellation = new CancellationTokenSource();
-        Task<UnityEvalResult> evalTask = client.EvalAsync("return 42;", cancellation.Token);
+        Task<UnityEvalResult> evalTask = client.EvalAsync("return 42;", cancellationToken: cancellation.Token);
 
         await transport.EvalDispatched.Task;
         cancellation.Cancel();
@@ -124,7 +124,7 @@ public sealed class UnityClientCancellationTests
 
         Task operation = kind switch
         {
-            "eval" => client.EvalAsync("return 42;", cancellation.Token),
+            "eval" => client.EvalAsync("return 42;", cancellationToken: cancellation.Token),
             "test" => client.RunTestsAsync(testNames: null, groupNames: null, categoryNames: null, assemblyNames: null, mode: "editmode", failedOnly: false, cancellationToken: cancellation.Token),
             "refresh" => client.RefreshAsync(isRecompile: false, cancellationToken: cancellation.Token),
             "recompile" => client.RefreshAsync(isRecompile: true, cancellationToken: cancellation.Token),

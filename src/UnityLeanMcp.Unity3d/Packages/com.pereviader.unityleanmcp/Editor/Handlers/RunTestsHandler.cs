@@ -204,7 +204,7 @@ namespace UnityLeanMcp
 
             if (!TryValidateFilterValues(testArgs, out string filterError))
             {
-                writer.WriteLine($"ERROR: {filterError}");
+                writer.WriteLine($"ERROR: {ProtocolCodec.EscapeLine(filterError)}");
                 return;
             }
 
@@ -291,10 +291,10 @@ namespace UnityLeanMcp
                     }
                     catch (Exception ex)
                     {
+                        string failureMessage = "Failed to initialize code coverage: " + ex.Message;
                         CoverageLifecycleManager.AbortCoveragePreparation(operationId);
-                        writer.WriteLine($"FAILURE Failed to initialize code coverage: {ex.Message}");
-                        writer.Flush();
-                        WriteInterruptedResult("Failed to initialize code coverage: " + ex.Message, operationId);
+                        WriteInterruptedResult(failureMessage, operationId);
+                        TryWriteLine(writer, $"FAILURE {ProtocolCodec.EscapeLine(failureMessage)}");
                         return;
                     }
                 }
@@ -334,11 +334,14 @@ namespace UnityLeanMcp
             UnityCommandGate.PublishResult(OperationKinds.Test, operationId, UnityLeanMcpPaths.GetTestResultsFile(operationId), JsonUtility.ToJson(emptyResult, true));
         }
 
-        private static void TryAcknowledgeRunning(StreamWriter writer)
+        private static void TryAcknowledgeRunning(StreamWriter writer) =>
+            TryWriteLine(writer, "RUNNING");
+
+        private static void TryWriteLine(StreamWriter writer, string line)
         {
             try
             {
-                writer.WriteLine("RUNNING");
+                writer.WriteLine(line);
                 writer.Flush();
             }
             catch (Exception ex) when (ex is IOException || ex is SocketException)

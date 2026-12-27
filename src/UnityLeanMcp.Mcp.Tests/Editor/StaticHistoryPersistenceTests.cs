@@ -17,7 +17,7 @@ public sealed class StaticHistoryPersistenceTests
         {
             File.WriteAllText(path, "old history");
 
-            bool written = UnityLeanMcpStaticHistoryWriter.TryWrite(path, "new history", out var failure);
+            bool written = AtomicFileWriter.TryWrite(path, "new history", "history", out var failure);
 
             Assert.True(written, failure?.ToString());
             Assert.Equal("new history", File.ReadAllText(path));
@@ -41,7 +41,7 @@ public sealed class StaticHistoryPersistenceTests
 
             using (var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                bool written = UnityLeanMcpStaticHistoryWriter.TryWrite(path, "new history", out var failure);
+                bool written = AtomicFileWriter.TryWrite(path, "new history", "history", out var failure);
 
                 if (OperatingSystem.IsWindows())
                 {

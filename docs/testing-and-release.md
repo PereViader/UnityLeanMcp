@@ -16,7 +16,7 @@ Configuration editing uses `System.Text.Json.Nodes` to preserve unrelated values
 
 `build/` is regenerated, ignored output. Edit the package under `src/UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp`, not its generated copy. `build.sh` copies package sources excluding the embedded `MCP~`, then publishes a fresh Release host into `build/MCP~`. Synchronizing the local package's `MCP~` stages and verifies the complete artifact set before replacing the installed directory, including removing obsolete files. Failed publication restores the previous directory; failed rollback retains an explicit recovery path. Earlier best-effort per-file copying could leave a stale or mixed local install even when the release artifact was valid; verify the binary the consumer actually launches. After syncing `MCP~`, `build.sh` removes `build/` unless `KEEP_BUILD_DIR=1` or `CI=true` is set so stale copies of Editor scripts do not remain in the workspace.
 
-The release workflow checks `v<VERSION>` and runs its test/publish jobs only for a release that does not already exist. Publication depends on the test job. A push using an existing version is not evidence that CI ran tests; invoke the reusable/manual Run Tests workflow when that validation is needed. See the workflow files for current signing, credentials, and packaging details.
+Pull requests and pushes to `main` run the .NET-only unit and subsystem tests (`Category=Unit|Category=Subsystem`). The release workflow checks `v<VERSION>` and runs its full test/publish jobs (including live Unity integration tests) only for a release that does not already exist. Publication depends on the test job. A push using an existing version is not evidence that CI ran Unity integration tests; invoke the reusable/manual Run Tests workflow when that validation is needed. See the workflow files for current signing, credentials, and packaging details.
 
 ### Verification boundaries
 
@@ -73,6 +73,6 @@ Client timeout policies differ and can change. Progress notifications help show 
 
 ## Code and history
 
-[build.sh](../build.sh), [UnityIntegrationFixture](../src/UnityLeanMcp.Mcp.Tests/TestInfrastructure/UnityIntegrationFixture.cs), [RunTests.yml](../.github/workflows/RunTests.yml), [TestAndPublish.yml](../.github/workflows/TestAndPublish.yml).
+[build.sh](../build.sh), [UnityIntegrationFixture](../src/UnityLeanMcp.Mcp.Tests/TestInfrastructure/UnityIntegrationFixture.cs), [UnitAndSubsystemTests.yml](../.github/workflows/UnitAndSubsystemTests.yml), [RunTests.yml](../.github/workflows/RunTests.yml), [TestAndPublish.yml](../.github/workflows/TestAndPublish.yml).
 
 History anchors (inspect with `git show <commit>`): `879774d` (Unity language compatibility and linked tests), `5c42eda` and `4d70fc3` (fresh, untracked build output), `510e9eb` (obsolete local artifacts), `f9b3acd` (test-gated release).

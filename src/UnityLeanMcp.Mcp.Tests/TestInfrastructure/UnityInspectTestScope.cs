@@ -40,6 +40,7 @@ internal sealed class UnityInspectTestScope : IDisposable
         SceneView.lastActiveSceneView = null;
         SceneView.SceneViewsList.Clear();
         UnityEngine.Object.FindObjectsOfTypeFunc = null;
+        UnityEngine.Object.FindObjectsOfTypeWithInactiveFunc = null;
         Resources.FindObjectsOfTypeAllFunc = null;
         Application.isBatchMode = false;
         SystemInfo.graphicsDeviceType = UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;

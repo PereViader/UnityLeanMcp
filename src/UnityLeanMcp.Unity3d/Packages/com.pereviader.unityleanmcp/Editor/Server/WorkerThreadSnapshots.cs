@@ -142,27 +142,9 @@ namespace UnityLeanMcp
 
         internal static string ReadFileWithRetry(string path, int maxRetries = 3, int delayMs = 10)
         {
-            FileReadStatus status = TryReadFileWithStatus(path, out string content, maxRetries, delayMs);
-            return status == FileReadStatus.Success ? content : null;
-        }
-
-        internal enum FileReadStatus
-        {
-            Success,
-            Missing,
-            Unavailable
-        }
-
-        internal static FileReadStatus TryReadFileWithStatus(
-            string path,
-            out string content,
-            int maxRetries = 3,
-            int delayMs = 10)
-        {
-            content = null;
             if (string.IsNullOrEmpty(path) || maxRetries <= 0)
             {
-                return FileReadStatus.Missing;
+                return null;
             }
 
             for (int i = 0; i < maxRetries; i++)
@@ -172,17 +154,16 @@ namespace UnityLeanMcp
                     using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                     using (var reader = new StreamReader(stream, Encoding.UTF8))
                     {
-                        content = reader.ReadToEnd();
-                        return FileReadStatus.Success;
+                        return reader.ReadToEnd();
                     }
                 }
                 catch (FileNotFoundException)
                 {
-                    return FileReadStatus.Missing;
+                    return null;
                 }
                 catch (DirectoryNotFoundException)
                 {
-                    return FileReadStatus.Missing;
+                    return null;
                 }
                 catch (IOException) when (i < maxRetries - 1)
                 {
@@ -194,14 +175,14 @@ namespace UnityLeanMcp
                 }
                 catch (IOException)
                 {
-                    return FileReadStatus.Unavailable;
+                    return null;
                 }
                 catch (UnauthorizedAccessException)
                 {
-                    return FileReadStatus.Unavailable;
+                    return null;
                 }
             }
-            return FileReadStatus.Unavailable;
+            return null;
         }
 
         private static bool TryReadObject(string path, out Dictionary<string, object> values)
