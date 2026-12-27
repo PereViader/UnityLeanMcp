@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol;
 using Xunit;
 
 namespace UnityLeanMcp.Mcp.Tests;
@@ -127,6 +128,117 @@ public sealed class AutoRefreshEfficiencyTests
         Assert.Contains(context.Transport.Commands, c => c.StartsWith("REFRESH ", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task RunTestsAsync_WhenImmediateResultFileExists_ConsumesViaPollerDeletesFileAndReportsFinalProgress()
+    {
+        using var context = TestContext.Create();
+        var reports = new List<ProgressNotificationValue>();
+        var progress = new RecordingProgress(reports);
+
+        var result = await context.Client.RunTestsAsync(
+            testNames: null,
+            groupNames: null,
+            categoryNames: null,
+            assemblyNames: null,
+            mode: "editmode",
+            progress: progress,
+            cancellationToken: CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.NotNull(context.Transport.LastTestResultPath);
+        Assert.False(File.Exists(context.Transport.LastTestResultPath));
+        Assert.DoesNotContain(context.Transport.Commands, c => c.StartsWith("POLL_TESTS ", StringComparison.Ordinal));
+        Assert.Contains(reports, r => r.Message == "Tests finished: 1 passed.");
+    }
+
+    [Theory]
+    [InlineData(false, "CompileError")]
+    [InlineData(true, "Interrupted")]
+    public async Task RunTestsAsync_WhenPreRefreshFails_MapsResultStateCorrectly(bool interrupted, string expectedResultState)
+    {
+        using var context = TestContext.Create();
+        context.Transport.RefreshShouldFail = true;
+        context.Transport.RefreshInterrupted = interrupted;
+
+        var result = await context.Client.RunTestsAsync(
+            testNames: null,
+            groupNames: null,
+            categoryNames: null,
+            assemblyNames: null,
+            mode: "editmode",
+            cancellationToken: CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal(interrupted, result.Interrupted);
+        Assert.Equal(expectedResultState, result.ResultState);
+        Assert.Equal("Compile error", result.Message);
+        Assert.DoesNotContain(context.Transport.Commands, c => c.StartsWith("RUN_TESTS ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EvalAsync_WhenPreRefreshFails_MapsInterruptedAndMessage(bool interrupted)
+    {
+        using var context = TestContext.Create();
+        context.Transport.RefreshShouldFail = true;
+        context.Transport.RefreshInterrupted = interrupted;
+
+        var result = await context.Client.EvalAsync("return 42;", CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal(interrupted, result.Interrupted);
+        Assert.Equal("Compile error", result.Message);
+        Assert.DoesNotContain(context.Transport.Commands, c => c.StartsWith("EVAL ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task EvalAsync_WhenPreRefreshRuns_ScalesProgressToFortyPercent()
+    {
+        using var context = TestContext.Create();
+        var reports = new List<ProgressNotificationValue>();
+        var progress = new RecordingProgress(reports);
+
+        var result = await context.Client.EvalAsync("return 42;", progress, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Contains(reports, r => r.Progress == 40 && r.Total == 100 && r.Message == "AssetDatabase refresh completed.");
+        Assert.DoesNotContain(reports, r => r.Message == "AssetDatabase refresh completed." && r.Progress == 100);
+    }
+
+    [Theory]
+    [InlineData(false, "CompileError")]
+    [InlineData(true, "Interrupted")]
+    public async Task RunTestsAsync_WhenCompilationStartsDuringDispatchAndRefreshFails_MapsResultStateAndOperationId(
+        bool interrupted,
+        string expectedResultState)
+    {
+        using var context = TestContext.Create();
+        context.Transport.PendingTestCompilingResponses = 1;
+        context.Transport.FailRefreshAttempt = 2;
+        context.Transport.RefreshInterrupted = interrupted;
+
+        var result = await context.Client.RunTestsAsync(
+            testNames: null,
+            groupNames: null,
+            categoryNames: null,
+            assemblyNames: null,
+            mode: "editmode",
+            cancellationToken: CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal(interrupted, result.Interrupted);
+        Assert.Equal(expectedResultState, result.ResultState);
+        Assert.Equal("Compile error", result.Message);
+        Assert.Equal(context.Transport.LastTestOperationId, result.OperationId);
+        Assert.False(string.IsNullOrEmpty(result.OperationId));
+    }
+
+    private sealed class RecordingProgress(List<ProgressNotificationValue> reports) : IProgress<ProgressNotificationValue>
+    {
+        public void Report(ProgressNotificationValue value) => reports.Add(value);
+    }
+
     private sealed class TestContext : IDisposable
     {
         private readonly string _projectRoot;
@@ -189,7 +301,13 @@ public sealed class AutoRefreshEfficiencyTests
         public bool IsPlayMode { get; set; }
         public string? AvailabilityResponse { get; set; }
         public int PendingEvalCompilingResponses { get; set; }
+        public int PendingTestCompilingResponses { get; set; }
         public bool RefreshShouldFail { get; set; }
+        public int? FailRefreshAttempt { get; set; }
+        public bool RefreshInterrupted { get; set; }
+        public string? LastTestOperationId { get; private set; }
+        public string? LastTestResultPath { get; private set; }
+        private int _refreshAttempts;
 
         public Task<string?> SendCommandAsync(
             int port,
@@ -229,14 +347,17 @@ public sealed class AutoRefreshEfficiencyTests
 
             if (command.StartsWith("REFRESH ", StringComparison.Ordinal))
             {
+                int attempt = ++_refreshAttempts;
+                bool shouldFail = RefreshShouldFail || (FailRefreshAttempt.HasValue && attempt == FailRefreshAttempt.Value);
                 string operationId = command.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1];
                 if (PendingCompilationPolls == 0)
                 {
                     var refreshResult = new UnityRefreshResult
                     {
                         OperationId = operationId,
-                        Success = !RefreshShouldFail,
-                        Message = RefreshShouldFail ? "Compile error" : ""
+                        Success = !shouldFail,
+                        Interrupted = shouldFail && RefreshInterrupted,
+                        Message = shouldFail ? "Compile error" : ""
                     };
                     File.WriteAllText(
                         _resolver.GetResultFilePath(UnityOperationKind.Refresh, operationId),
@@ -269,6 +390,15 @@ public sealed class AutoRefreshEfficiencyTests
             if (command.StartsWith("RUN_TESTS ", StringComparison.Ordinal))
             {
                 string operationId = command.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1];
+                LastTestOperationId = operationId;
+                if (PendingTestCompilingResponses > 0)
+                {
+                    PendingTestCompilingResponses--;
+                    return Task.FromResult<string?>("COMPILING");
+                }
+
+                string resultPath = _resolver.GetResultFilePath(UnityOperationKind.Test, operationId);
+                LastTestResultPath = resultPath;
                 var testResult = new UnityTestRunResult
                 {
                     RunId = operationId,
@@ -277,7 +407,7 @@ public sealed class AutoRefreshEfficiencyTests
                     PassCount = 1
                 };
                 File.WriteAllText(
-                    _resolver.GetResultFilePath(UnityOperationKind.Test, operationId),
+                    resultPath,
                     System.Text.Json.JsonSerializer.Serialize(testResult));
                 return Task.FromResult<string?>("RUNNING");
             }

@@ -202,21 +202,20 @@ public class UnityClient : IUnityClient, IDisposable
 
         string operationKind = isRecompile ? "recompile" : "refresh";
         UnityOperationKind opKindEnum = isRecompile ? UnityOperationKind.Recompile : UnityOperationKind.Refresh;
-        return await DispatchMutatingCommandAsync<UnityRefreshResult>(
-            operationKind: operationKind,
-            commandFactory: _ => triggerCommand,
-            resultFilePathFactory: id => _pathResolver.GetResultFilePath(opKindEnum, id),
-            resultMatcher: (r, id) => r.OperationId == id,
-            pollExecutor: (id, _, ct) => WaitForCompilationToSettleAsync(id, isRecompile, progress, ct),
-            progress: progress,
-            initialProgressMessage: null,
-            onImmediateResult: null,
-            cancellationToken: cancellationToken,
-            existingOperationId: opId,
-            handleCompilationBusyWithRefresh: false,
-            consumePrecheckResultDirectly: false,
-            ensureUnityRunningOnNoResponse: true,
-            exitedMessage: "Unity exited before the refresh completed.");
+        return await DispatchMutatingCommandAsync(
+            new MutatingDispatchSpec<UnityRefreshResult>
+            {
+                OperationKind = operationKind,
+                CommandFactory = _ => triggerCommand,
+                ResultFilePathFactory = id => _pathResolver.GetResultFilePath(opKindEnum, id),
+                PollExecutor = (id, _, ct) => WaitForCompilationToSettleAsync(id, isRecompile, progress, ct),
+                Progress = progress,
+                ExistingOperationId = opId,
+                HandleCompilationBusyWithRefresh = false,
+                EnsureUnityRunningOnNoResponse = true,
+                ExitedMessage = "Unity exited before the refresh completed."
+            },
+            cancellationToken);
     }
 
     private Task<UnityRefreshResult> RefreshBeforeUsingCompiledAssembliesAsync(
@@ -314,11 +313,12 @@ public class UnityClient : IUnityClient, IDisposable
         IProgress<ProgressNotificationValue>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        const string preRefreshMessage = "Checking compilation and pending AssetDatabase changes before evaluation...";
         progress?.Report(new ProgressNotificationValue
         {
             Progress = 0,
             Total = 100,
-            Message = "Checking compilation and pending AssetDatabase changes before evaluation..."
+            Message = preRefreshMessage
         });
 
         string? state = await SendCommandAsync("POLL_REFRESH", 10, cancellationToken);
@@ -326,26 +326,14 @@ public class UnityClient : IUnityClient, IDisposable
 
         if (!isPlayMode)
         {
-            IProgress<ProgressNotificationValue>? refreshProgress = progress == null ? null : new ProgressRelay(p =>
+            UnityEvalResult? refreshFailure = await RunPreRefreshBarrierAsync<UnityEvalResult>(
+                progress,
+                preRefreshMessage,
+                scaledMaxProgress: 40,
+                cancellationToken);
+            if (refreshFailure != null)
             {
-                int scaled = (int)Math.Round((p.Progress / (double)(p.Total ?? 100)) * 40);
-                progress.Report(new ProgressNotificationValue
-                {
-                    Progress = scaled,
-                    Total = 100,
-                    Message = p.Message ?? "Checking compilation and pending AssetDatabase changes before evaluation..."
-                });
-            });
-
-            var refreshResult = await RefreshBeforeUsingCompiledAssembliesAsync(refreshProgress, cancellationToken);
-            if (!refreshResult.Success)
-            {
-                return new UnityEvalResult
-                {
-                    Success = false,
-                    Interrupted = refreshResult.Interrupted,
-                    Message = refreshResult.Message
-                };
+                return refreshFailure;
             }
         }
 
@@ -359,18 +347,19 @@ public class UnityClient : IUnityClient, IDisposable
         string escapedCode = ProtocolCodec.EscapeLine(code);
         bool refreshBarrierRan = false;
 
-        UnityEvalResult result = await DispatchMutatingCommandAsync<UnityEvalResult>(
-            operationKind: "eval",
-            commandFactory: opId => $"EVAL {opId} {escapedCode}",
-            resultFilePathFactory: opId => _pathResolver.GetResultFilePath(UnityOperationKind.Eval, opId),
-            resultMatcher: (r, opId) => r.OperationId == opId,
-            pollExecutor: (opId, resultFile, ct) =>
-                PollOperationUntilTerminalAsync(CreateEvalPollingSpec(opId, resultFile, progress), ct),
-            progress: progress,
-            initialProgressMessage: "Executing evaluation...",
-            onImmediateResult: null,
-            cancellationToken: cancellationToken,
-            onRefreshBarrierRan: () => refreshBarrierRan = true);
+        UnityEvalResult result = await DispatchMutatingCommandAsync(
+            new MutatingDispatchSpec<UnityEvalResult>
+            {
+                OperationKind = "eval",
+                CommandFactory = opId => $"EVAL {opId} {escapedCode}",
+                ResultFilePathFactory = opId => _pathResolver.GetResultFilePath(UnityOperationKind.Eval, opId),
+                PollExecutor = (opId, resultFile, ct) =>
+                    PollOperationUntilTerminalAsync(CreateEvalPollingSpec(opId, resultFile, progress), ct),
+                Progress = progress,
+                InitialProgressMessage = "Executing evaluation...",
+                OnRefreshBarrierRan = () => refreshBarrierRan = true
+            },
+            cancellationToken);
 
         result.RefreshSkippedDueToPlayMode = isPlayMode && !refreshBarrierRan;
         return result;
@@ -412,39 +401,21 @@ public class UnityClient : IUnityClient, IDisposable
             };
         }
 
+        const string preRefreshMessage = "Refreshing AssetDatabase and compiling changes before tests...";
         progress?.Report(new ProgressNotificationValue
         {
             Progress = 0,
-            Message = "Refreshing AssetDatabase and compiling changes before tests..."
+            Message = preRefreshMessage
         });
 
-        IProgress<ProgressNotificationValue>? refreshProgress = progress == null ? null : new ProgressRelay(p =>
+        UnityTestRunResult? refreshFailure = await RunPreRefreshBarrierAsync<UnityTestRunResult>(
+            progress,
+            preRefreshMessage,
+            scaledMaxProgress: null,
+            cancellationToken);
+        if (refreshFailure != null)
         {
-            progress.Report(new ProgressNotificationValue
-            {
-                Progress = 0,
-                Message = p.Message ?? "Refreshing AssetDatabase and compiling changes before tests..."
-            });
-        });
-
-        // A READY probe only observes Unity's current flags. External source
-        // edits can still be waiting for Unity's asset watcher, so treating it
-        // as proof that the test assemblies are current can run stale code.
-        // RefreshAsync creates a correlated operation and waits for its durable
-        // result before RUN_TESTS is sent. A normal AssetDatabase refresh is a
-        // cheap no-op when no assets have changed.
-        var refreshResult = await RefreshAsync(
-            isRecompile: false,
-            progress: refreshProgress,
-            cancellationToken: cancellationToken);
-        if (!refreshResult.Success)
-        {
-            return new UnityTestRunResult
-            {
-                Success = false,
-                ResultState = refreshResult.Interrupted ? "Interrupted" : "CompileError",
-                Message = refreshResult.Message
-            };
+            return refreshFailure;
         }
 
         var runArgs = new RunTestsArgs
@@ -461,17 +432,18 @@ public class UnityClient : IUnityClient, IDisposable
         string json = JsonSerializer.Serialize(runArgs, s_RunArgsJsonOptions);
         string escapedJson = ProtocolCodec.EscapeLine(json);
 
-        return await DispatchMutatingCommandAsync<UnityTestRunResult>(
-            operationKind: "test",
-            commandFactory: opId => $"RUN_TESTS {opId} {escapedJson}",
-            resultFilePathFactory: opId => _pathResolver.GetResultFilePath(UnityOperationKind.Test, opId),
-            resultMatcher: (r, opId) => r.RunId == opId,
-            pollExecutor: (opId, resultFile, ct) =>
-                PollOperationUntilTerminalAsync(CreateTestRunPollingSpec(opId, resultFile, progress), ct),
-            progress: progress,
-            initialProgressMessage: $"Initializing {testMode} test run...",
-            onImmediateResult: res => ReportFinalProgress(progress, res),
-            cancellationToken: cancellationToken);
+        return await DispatchMutatingCommandAsync(
+            new MutatingDispatchSpec<UnityTestRunResult>
+            {
+                OperationKind = "test",
+                CommandFactory = opId => $"RUN_TESTS {opId} {escapedJson}",
+                ResultFilePathFactory = opId => _pathResolver.GetResultFilePath(UnityOperationKind.Test, opId),
+                PollExecutor = (opId, resultFile, ct) =>
+                    PollOperationUntilTerminalAsync(CreateTestRunPollingSpec(opId, resultFile, progress), ct),
+                Progress = progress,
+                InitialProgressMessage = $"Initializing {testMode} test run..."
+            },
+            cancellationToken);
     }
 
     private OperationPollingSpec<UnityEvalResult> CreateEvalPollingSpec(
@@ -599,28 +571,80 @@ public class UnityClient : IUnityClient, IDisposable
         CancellationToken cancellationToken) where TResult : class, IOperationResult, new() =>
         _operationPoller.PollOperationUntilTerminalAsync(spec, cancellationToken);
 
-    private async Task<TResult> DispatchMutatingCommandAsync<TResult>(
-        string operationKind,
-        Func<string, string> commandFactory,
-        Func<string, string> resultFilePathFactory,
-        Func<TResult, string, bool> resultMatcher,
-        Func<string, string, CancellationToken, Task<TResult>> pollExecutor,
+    private async Task<TResult?> RunPreRefreshBarrierAsync<TResult>(
         IProgress<ProgressNotificationValue>? progress,
-        string? initialProgressMessage,
-        Action<TResult>? onImmediateResult,
-        CancellationToken cancellationToken,
-        Action? onRefreshBarrierRan = null,
-        string? existingOperationId = null,
-        bool handleCompilationBusyWithRefresh = true,
-        bool consumePrecheckResultDirectly = true,
-        bool ensureUnityRunningOnNoResponse = false,
-        string exitedMessage = "Unity exited before the operation completed.") where TResult : class, IOperationResult, new()
+        string defaultMessage,
+        int? scaledMaxProgress,
+        CancellationToken cancellationToken) where TResult : class, IOperationResult, new()
     {
-        IProgress<ProgressNotificationValue>? refreshProgress = progress;
+        IProgress<ProgressNotificationValue>? refreshProgress = progress == null
+            ? null
+            : new ProgressRelay(p =>
+            {
+                double denominator = p.Total ?? 100;
+                int mappedProgress = scaledMaxProgress.HasValue && denominator > 0
+                    ? (int)Math.Round((p.Progress / denominator) * scaledMaxProgress.Value)
+                    : 0;
+                progress.Report(new ProgressNotificationValue
+                {
+                    Progress = mappedProgress,
+                    Total = scaledMaxProgress.HasValue ? 100 : null,
+                    Message = p.Message ?? defaultMessage
+                });
+            });
 
-        string opId = existingOperationId ?? Guid.NewGuid().ToString("N");
-        string resultFile = resultFilePathFactory(opId);
-        string command = commandFactory(opId);
+        // A READY probe only observes Unity's current flags. External source
+        // edits can still be waiting for Unity's asset watcher, so treating it
+        // as proof that compiled assemblies are current can run stale code.
+        // RefreshBeforeUsingCompiledAssembliesAsync creates a correlated operation
+        // and waits for its durable result before dispatch. A normal AssetDatabase
+        // refresh is a cheap no-op when no assets have changed.
+        UnityRefreshResult refreshResult = await RefreshBeforeUsingCompiledAssembliesAsync(
+            refreshProgress,
+            cancellationToken);
+        return refreshResult.Success ? null : CreateRefreshFailureResult<TResult>(refreshResult);
+    }
+
+    private static TResult CreateRefreshFailureResult<TResult>(
+        UnityRefreshResult refreshResult,
+        string operationId = "") where TResult : class, IOperationResult, new()
+    {
+        var failure = new TResult
+        {
+            OperationId = operationId,
+            Success = false,
+            Interrupted = refreshResult.Interrupted,
+            Message = refreshResult.Message
+        };
+        if (failure is UnityTestRunResult testRes && !refreshResult.Interrupted)
+        {
+            testRes.ResultState = "CompileError";
+        }
+        return failure;
+    }
+
+    private sealed record MutatingDispatchSpec<TResult> where TResult : class, IOperationResult, new()
+    {
+        public required string OperationKind { get; init; }
+        public required Func<string, string> CommandFactory { get; init; }
+        public required Func<string, string> ResultFilePathFactory { get; init; }
+        public required Func<string, string, CancellationToken, Task<TResult>> PollExecutor { get; init; }
+        public IProgress<ProgressNotificationValue>? Progress { get; init; }
+        public string? InitialProgressMessage { get; init; }
+        public Action? OnRefreshBarrierRan { get; init; }
+        public string? ExistingOperationId { get; init; }
+        public bool HandleCompilationBusyWithRefresh { get; init; } = true;
+        public bool EnsureUnityRunningOnNoResponse { get; init; }
+        public string ExitedMessage { get; init; } = "Unity exited before the operation completed.";
+    }
+
+    private async Task<TResult> DispatchMutatingCommandAsync<TResult>(
+        MutatingDispatchSpec<TResult> spec,
+        CancellationToken cancellationToken) where TResult : class, IOperationResult, new()
+    {
+        string opId = spec.ExistingOperationId ?? Guid.NewGuid().ToString("N");
+        string resultFile = spec.ResultFilePathFactory(opId);
+        string command = spec.CommandFactory(opId);
         bool cancellationMayBeNeeded = false;
         bool hasEnsuredRunning = false;
         int busyWaitIteration = 0;
@@ -631,26 +655,19 @@ public class UnityClient : IUnityClient, IDisposable
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                var precheckResult = TryReadJsonFile<TResult>(resultFile, r => resultMatcher(r, opId));
-                if (precheckResult != null)
+                if (TryReadJsonFile<TResult>(resultFile, r => r.OperationId == opId) != null)
                 {
-                    if (!consumePrecheckResultDirectly)
-                    {
-                        cancellationMayBeNeeded = false;
-                        return await pollExecutor(opId, resultFile, cancellationToken);
-                    }
-
-                    try { File.Delete(resultFile); } catch { }
-                    onImmediateResult?.Invoke(precheckResult);
-                    return precheckResult;
+                    // The poller owns cancellation and result consumption/deletion once dispatch hands off.
+                    cancellationMayBeNeeded = false;
+                    return await spec.PollExecutor(opId, resultFile, cancellationToken);
                 }
 
-                if (!string.IsNullOrEmpty(initialProgressMessage))
+                if (!string.IsNullOrEmpty(spec.InitialProgressMessage))
                 {
-                    progress?.Report(new ProgressNotificationValue
+                    spec.Progress?.Report(new ProgressNotificationValue
                     {
                         Progress = 0,
-                        Message = initialProgressMessage
+                        Message = spec.InitialProgressMessage
                     });
                 }
 
@@ -660,22 +677,18 @@ public class UnityClient : IUnityClient, IDisposable
                 cancellationMayBeNeeded = true;
                 string? initialResponse = await SendCommandAsync(command, 10, cancellationToken);
 
-                if (consumePrecheckResultDirectly)
+                if (TryReadJsonFile<TResult>(resultFile, r => r.OperationId == opId) != null)
                 {
-                    var immediateResult = TryReadJsonFile<TResult>(resultFile, r => resultMatcher(r, opId));
-                    if (immediateResult != null)
-                    {
-                        try { File.Delete(resultFile); } catch { }
-                        onImmediateResult?.Invoke(immediateResult);
-                        return immediateResult;
-                    }
+                    // The poller owns cancellation and result consumption/deletion once dispatch hands off.
+                    cancellationMayBeNeeded = false;
+                    return await spec.PollExecutor(opId, resultFile, cancellationToken);
                 }
 
                 if (initialResponse == null)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    if (ensureUnityRunningOnNoResponse && !hasEnsuredRunning)
+                    if (spec.EnsureUnityRunningOnNoResponse && !hasEnsuredRunning)
                     {
                         hasEnsuredRunning = true;
                         if (!_processManager.IsUnityRunning(out _))
@@ -685,7 +698,7 @@ public class UnityClient : IUnityClient, IDisposable
 
                         try
                         {
-                            await _processManager.EnsureUnityRunningAsync(progress, cancellationToken);
+                            await _processManager.EnsureUnityRunningAsync(spec.Progress, cancellationToken);
                         }
                         catch (Exception ex) when (ex is UnityCompilationException or FileNotFoundException or InvalidOperationException)
                         {
@@ -701,7 +714,7 @@ public class UnityClient : IUnityClient, IDisposable
                     }
 
                     if (!_processManager.IsUnityRunning(out _))
-                        return new TResult { OperationId = opId, Success = false, Interrupted = true, Message = exitedMessage };
+                        return new TResult { OperationId = opId, Success = false, Interrupted = true, Message = spec.ExitedMessage };
                     int retryDelayMs = AdaptiveBackoff.CalculateDelayMs(reconnectRetryIteration++, PollIntervalMs);
                     await Task.Delay(retryDelayMs, cancellationToken);
                     continue;
@@ -722,53 +735,42 @@ public class UnityClient : IUnityClient, IDisposable
                     {
                         // The poller owns cancellation once dispatch hands off.
                         cancellationMayBeNeeded = false;
-                        return await pollExecutor(opId, resultFile, cancellationToken);
+                        return await spec.PollExecutor(opId, resultFile, cancellationToken);
                     }
 
                     cancellationMayBeNeeded = false;
-                    if (handleCompilationBusyWithRefresh && busyInfo.isCompilation)
+                    if (spec.HandleCompilationBusyWithRefresh && busyInfo.isCompilation)
                     {
-                        progress?.Report(new ProgressNotificationValue
+                        spec.Progress?.Report(new ProgressNotificationValue
                         {
                             Progress = 0,
                             Message = "Unity is compiling script assemblies. Waiting for compilation to complete..."
                         });
 
-                        onRefreshBarrierRan?.Invoke();
-                        var compResult = await RefreshBeforeUsingCompiledAssembliesAsync(refreshProgress, cancellationToken);
+                        spec.OnRefreshBarrierRan?.Invoke();
+                        var compResult = await RefreshBeforeUsingCompiledAssembliesAsync(spec.Progress, cancellationToken);
                         if (!compResult.Success)
                         {
-                            var failure = new TResult
-                            {
-                                OperationId = opId,
-                                Success = false,
-                                Interrupted = compResult.Interrupted,
-                                Message = compResult.Message
-                            };
-                            if (failure is UnityTestRunResult testRes)
-                            {
-                                testRes.ResultState = compResult.Interrupted ? "Interrupted" : "CompileError";
-                            }
-                            return failure;
+                            return CreateRefreshFailureResult<TResult>(compResult, opId);
                         }
 
                         busyWaitIteration = 0;
                         continue;
                     }
 
-                    await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, progress, cancellationToken, busyWaitIteration++);
+                    await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, spec.Progress, cancellationToken, busyWaitIteration++);
                     continue;
                 }
 
                 // The poller owns cancellation once dispatch hands off.
                 cancellationMayBeNeeded = false;
-                return await pollExecutor(opId, resultFile, cancellationToken);
+                return await spec.PollExecutor(opId, resultFile, cancellationToken);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             if (cancellationMayBeNeeded)
-                await CancelOperationAsync(opId, operationKind, CancellationToken.None);
+                await CancelOperationAsync(opId, spec.OperationKind, CancellationToken.None);
             throw;
         }
     }
