@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -7,7 +6,7 @@ using System.Text;
 namespace UnityLeanMcp
 {
     /// <summary>
-    /// Lightweight, zero-dependency JSON reader and writer.
+    /// Lightweight, zero-dependency JSON object reader and string writer.
     /// Operates on plain dictionaries and lists without mapping to concrete schemas,
     /// preserving ISO date strings and unrelated properties.
     /// Has no Unity engine dependencies, making it safe for worker threads.
@@ -23,178 +22,6 @@ namespace UnityLeanMcp
 
             var reader = new Reader(json, keyComparer);
             return reader.ReadRootObject();
-        }
-
-        public static object Deserialize(string json, IEqualityComparer<string> keyComparer = null)
-        {
-            if (string.IsNullOrWhiteSpace(json))
-            {
-                throw new FormatException("JSON content is empty.");
-            }
-
-            var reader = new Reader(json, keyComparer);
-            return reader.ReadRootValue();
-        }
-
-        public static string Serialize(object value, bool prettyPrint = false)
-        {
-            var sb = new StringBuilder();
-            SerializeValue(sb, value, prettyPrint, 0);
-            if (prettyPrint)
-            {
-                sb.Append('\n');
-            }
-            return sb.ToString();
-        }
-
-        private static void SerializeValue(StringBuilder sb, object value, bool prettyPrint, int indentLevel)
-        {
-            if (value == null)
-            {
-                sb.Append("null");
-                return;
-            }
-
-            if (value is bool b)
-            {
-                sb.Append(b ? "true" : "false");
-                return;
-            }
-
-            if (value is string s)
-            {
-                WriteString(sb, s);
-                return;
-            }
-
-            if (value is IDictionary dict)
-            {
-                SerializeDictionary(sb, dict, prettyPrint, indentLevel);
-                return;
-            }
-
-            if (value is IEnumerable enumerable && !(value is string))
-            {
-                SerializeArray(sb, enumerable, prettyPrint, indentLevel);
-                return;
-            }
-
-            if (value is int || value is long || value is short || value is byte ||
-                value is uint || value is ulong || value is ushort || value is sbyte)
-            {
-                sb.Append(Convert.ToString(value, CultureInfo.InvariantCulture));
-                return;
-            }
-
-            if (value is float f)
-            {
-                if (float.IsNaN(f) || float.IsInfinity(f))
-                {
-                    throw new ArgumentException("Non-finite float values (NaN, Infinity, -Infinity) cannot be serialized to JSON.", nameof(value));
-                }
-
-                sb.Append(f.ToString("R", CultureInfo.InvariantCulture));
-                return;
-            }
-
-            if (value is double d)
-            {
-                if (double.IsNaN(d) || double.IsInfinity(d))
-                {
-                    throw new ArgumentException("Non-finite double values (NaN, Infinity, -Infinity) cannot be serialized to JSON.", nameof(value));
-                }
-
-                sb.Append(d.ToString("R", CultureInfo.InvariantCulture));
-                return;
-            }
-
-            if (value is decimal dec)
-            {
-                sb.Append(dec.ToString(CultureInfo.InvariantCulture));
-                return;
-            }
-
-            WriteString(sb, value.ToString());
-        }
-
-        private static void SerializeDictionary(StringBuilder sb, IDictionary dict, bool prettyPrint, int indentLevel)
-        {
-            if (dict.Count == 0)
-            {
-                sb.Append("{}");
-                return;
-            }
-
-            sb.Append('{');
-            if (prettyPrint) sb.Append('\n');
-
-            bool first = true;
-            foreach (DictionaryEntry entry in dict)
-            {
-                if (!first)
-                {
-                    sb.Append(',');
-                    if (prettyPrint) sb.Append('\n');
-                }
-                first = false;
-
-                if (prettyPrint)
-                {
-                    sb.Append(' ', (indentLevel + 1) * 2);
-                }
-
-                WriteString(sb, entry.Key.ToString());
-                sb.Append(prettyPrint ? ": " : ":");
-                SerializeValue(sb, entry.Value, prettyPrint, indentLevel + 1);
-            }
-
-            if (prettyPrint)
-            {
-                sb.Append('\n');
-                sb.Append(' ', indentLevel * 2);
-            }
-            sb.Append('}');
-        }
-
-        private static void SerializeArray(StringBuilder sb, IEnumerable enumerable, bool prettyPrint, int indentLevel)
-        {
-            var list = new List<object>();
-            foreach (var item in enumerable)
-            {
-                list.Add(item);
-            }
-
-            if (list.Count == 0)
-            {
-                sb.Append("[]");
-                return;
-            }
-
-            sb.Append('[');
-            if (prettyPrint) sb.Append('\n');
-
-            for (int i = 0; i < list.Count; i++)
-            {
-                if (i > 0)
-                {
-                    sb.Append(',');
-                    if (prettyPrint) sb.Append('\n');
-                }
-
-                if (prettyPrint)
-                {
-                    sb.Append(' ', (indentLevel + 1) * 2);
-                }
-
-                SerializeValue(sb, list[i], prettyPrint, indentLevel + 1);
-            }
-
-            if (prettyPrint)
-            {
-                sb.Append('\n');
-                sb.Append(' ', indentLevel * 2);
-            }
-            sb.Append(']');
         }
 
         internal static void WriteString(StringBuilder sb, string value)
@@ -253,24 +80,6 @@ namespace UnityLeanMcp
                 }
 
                 var result = ReadObject();
-                SkipWhitespaceAndComments();
-                if (_index != _json.Length)
-                {
-                    throw new FormatException("Unexpected content after JSON document.");
-                }
-
-                return result;
-            }
-
-            public object ReadRootValue()
-            {
-                SkipWhitespaceAndComments();
-                if (_index >= _json.Length)
-                {
-                    throw new FormatException("Unexpected end of JSON.");
-                }
-
-                var result = ReadValue();
                 SkipWhitespaceAndComments();
                 if (_index != _json.Length)
                 {
