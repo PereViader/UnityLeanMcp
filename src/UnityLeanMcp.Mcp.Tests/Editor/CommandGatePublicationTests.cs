@@ -375,8 +375,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         string responsePath = UnityLeanMcpPaths.GetTestResultsFile(runId);
         string injectedMessage = "line1\r\nline2\tpath\\file";
         UnityEngine.TestTools.Coverage.enabled = false;
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         UnityLeanMcpCompilationTracker.IsCompiling = false;
         UnityLeanMcpCompilationTracker.IsUpdating = false;
         UnityLeanMcpCompilationTracker.RefreshRequired = false;
@@ -425,8 +425,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         string runId = "coverage-init-broken-" + errorKind;
         string responsePath = UnityLeanMcpPaths.GetTestResultsFile(runId);
         UnityEngine.TestTools.Coverage.enabled = false;
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         UnityLeanMcpCompilationTracker.IsCompiling = false;
         UnityLeanMcpCompilationTracker.IsUpdating = false;
         UnityLeanMcpCompilationTracker.RefreshRequired = false;
