@@ -166,7 +166,7 @@ namespace UnityLeanMcp
             return null;
         }
 
-        private static string FindMcpDllPath(string packagePath)
+        internal static string FindMcpDllPath(string packagePath)
         {
             string fullPackagePath = Path.GetFullPath(packagePath);
             string upperDir = Path.Combine(fullPackagePath, "MCP~");
@@ -184,7 +184,7 @@ namespace UnityLeanMcp
             return Path.Combine(upperDir, "UnityLeanMcp.Mcp.dll");
         }
 
-        private static string FindRepositoryRoot(string projectRoot)
+        internal static string FindRepositoryRoot(string projectRoot)
         {
             var dir = new DirectoryInfo(projectRoot);
             while (dir != null)
