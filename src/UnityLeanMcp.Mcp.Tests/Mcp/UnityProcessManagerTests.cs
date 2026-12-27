@@ -1666,6 +1666,61 @@ public class UnityProcessManagerTests
         }
     }
 
+    [Theory]
+    [InlineData("1234", true, 1234)]
+    [InlineData("0456", true, 456)]
+    [InlineData("9999", true, 9999)]
+    [InlineData("0000", false, 0)]
+    [InlineData("12345", true, 12345)]
+    [InlineData("", false, 0)]
+    public void TryReadLockFilePid_ParsesAsciiPidCorrectly(string content, bool expectedSuccess, int expectedPid)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_lock_ascii_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string lockFilePath = Path.Combine(tempDir, "UnityLockfile");
+
+        try
+        {
+            File.WriteAllBytes(lockFilePath, Encoding.ASCII.GetBytes(content));
+
+            bool success = UnityProcessManager.TryReadLockFilePid(lockFilePath, out int lockPid);
+
+            Assert.Equal(expectedSuccess, success);
+            Assert.Equal(expectedPid, lockPid);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData(1234, true)]
+    [InlineData(12345, true)] // Little-endian bytes start with ASCII '9', '0' (0x39, 0x30, 0x00, 0x00).
+    [InlineData(123456, true)]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    public void TryReadLockFilePid_ParsesFourByteBinaryPidCorrectly(int binaryPid, bool expectedSuccess)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_lock_binary_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string lockFilePath = Path.Combine(tempDir, "UnityLockfile");
+
+        try
+        {
+            File.WriteAllBytes(lockFilePath, BitConverter.GetBytes(binaryPid));
+
+            bool success = UnityProcessManager.TryReadLockFilePid(lockFilePath, out int lockPid);
+
+            Assert.Equal(expectedSuccess, success);
+            Assert.Equal(binaryPid, lockPid);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     [Fact]
     public async Task EnsureUnityRunningAsync_WhenProjectLockIsHeldButItsProcessCannotBeAttributed_WaitsWithoutStartingBatchUnity()
     {

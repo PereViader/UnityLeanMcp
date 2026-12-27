@@ -1096,7 +1096,7 @@ public sealed class UnityInspectSelectionAndCaptureTests : IDisposable
         }
         finally
         {
-            OperationExecutionEngine.FinishOperation(opId, OperationKinds.Eval, string.Empty, true, string.Empty, 0, null);
+            OperationExecutionEngine.FinishOperation(opId, OperationKinds.Eval, string.Empty, true, string.Empty, 0, null!);
         }
 
         Assert.Equal(CancellationToken.None, OperationExecutionEngine.GetActiveOperationToken());
@@ -1144,7 +1144,7 @@ public sealed class UnityInspectSelectionAndCaptureTests : IDisposable
         }
         finally
         {
-            OperationExecutionEngine.FinishOperation(opId, OperationKinds.Eval, string.Empty, true, string.Empty, 0, null);
+            OperationExecutionEngine.FinishOperation(opId, OperationKinds.Eval, string.Empty, true, string.Empty, 0, null!);
         }
 
         Assert.Equal(CancellationToken.None, OperationExecutionEngine.GetActiveOperationToken());

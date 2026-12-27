@@ -87,22 +87,22 @@ namespace UnityLeanMcp
 
         public void OnError(string message)
         {
-            FinalizeTestRun(false, m_FailedTests.Count, m_PassCount, m_SkipCount, string.IsNullOrEmpty(message) ? "Test run failed with error." : message, "Failed");
+            FinalizeTestRun(false, Math.Max(m_FailCount, m_FailedTests.Count), m_PassCount, m_SkipCount, string.IsNullOrEmpty(message) ? "Test run failed with error." : message, "Failed");
         }
 
         public void OnRunCancelled(string reason = "Test run was cancelled or interrupted.")
         {
-            FinalizeTestRun(false, m_FailedTests.Count, m_PassCount, m_SkipCount, reason, "Cancelled");
+            FinalizeTestRun(false, Math.Max(m_FailCount, m_FailedTests.Count), m_PassCount, m_SkipCount, reason, "Cancelled");
         }
 
         public void OnRunInterrupted(string reason)
         {
-            FinalizeTestRun(false, m_FailedTests.Count, m_PassCount, m_SkipCount, reason, "Interrupted");
+            FinalizeTestRun(false, Math.Max(m_FailCount, m_FailedTests.Count), m_PassCount, m_SkipCount, reason, "Interrupted");
         }
 
         public void OnInfrastructureFailure(string reason)
         {
-            FinalizeTestRun(false, m_FailedTests.Count, m_PassCount, m_SkipCount, reason, "InfrastructureFailure");
+            FinalizeTestRun(false, Math.Max(m_FailCount, m_FailedTests.Count), m_PassCount, m_SkipCount, reason, "InfrastructureFailure");
         }
 
         public void RunFinished(ITestResultAdaptor result)
