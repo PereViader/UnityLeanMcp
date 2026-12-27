@@ -265,7 +265,6 @@ public class UnityClient : IUnityClient, IDisposable
             OperationId = opId,
             Kind = null,
             ShouldCancelOnAborted = false,
-            RequireDurableResult = true,
             OperationDisplayName = "refresh operation",
             ResultFilePath = resultFilePath,
             IsMatch = r => r.OperationId == opId,
@@ -462,7 +461,6 @@ public class UnityClient : IUnityClient, IDisposable
             PollCommand = $"POLL_EVAL {opId}",
             PollTimeoutSeconds = 5,
             PollIntervalMs = PollIntervalMs,
-            RequireDurableResult = true,
             OnPollTick = _ =>
             {
                 if (progress != null && evalSw.ElapsedMilliseconds >= 1000)
@@ -534,7 +532,6 @@ public class UnityClient : IUnityClient, IDisposable
             PollCommand = $"POLL_TESTS {opId}",
             PollTimeoutSeconds = 5,
             PollIntervalMs = PollIntervalMs,
-            RequireDurableResult = true,
             OnResultFound = res =>
             {
                 ReportFinalProgress(progress, res);

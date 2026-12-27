@@ -200,8 +200,7 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
             ResultFilePath = resultFile,
             IsMatch = r => r.OperationId == opId,
             PollCommand = $"POLL_REFRESH {opId}",
-            PollIntervalMs = 500,
-            RequireDurableResult = true
+            PollIntervalMs = 500
         };
 
         var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
@@ -236,8 +235,7 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
                 ResultFilePath = resultFile,
                 IsMatch = r => r.OperationId == opId,
                 PollCommand = $"POLL_EVAL {opId}",
-                PollIntervalMs = 500,
-                RequireDurableResult = true
+                PollIntervalMs = 500
             };
 
             Task<UnityEvalResult> pollTask = poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
@@ -317,8 +315,7 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
                 return r.OperationId == opId;
             },
             PollCommand = $"POLL_REFRESH {opId}",
-            PollIntervalMs = 10,
-            RequireDurableResult = true
+            PollIntervalMs = 10
         };
 
         var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
@@ -361,14 +358,54 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
             ResultFilePath = resultFile,
             IsMatch = r => r.OperationId == opId,
             PollCommand = $"POLL_EVAL {opId}",
-            PollIntervalMs = 10,
-            RequireDurableResult = true
+            PollIntervalMs = 10
         };
 
         var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.Equal("durable payload", result.Message);
+    }
+
+    [Fact]
+    public async Task OperationPoller_SuccessWithoutDurableResult_ContinuesPollingUntilDurableFileAppears()
+    {
+        var pathResolver = new UnityPathResolver(_tempDir);
+        Directory.CreateDirectory(Path.Combine(_tempDir, "Temp"));
+
+        string opId = "op_durable_required_" + Guid.NewGuid().ToString("N");
+        string resultFile = pathResolver.GetResultFilePath(UnityOperationKind.Eval, opId);
+
+        int polls = 0;
+        var pm = new StubProcessManager(pathResolver);
+        var transport = new CountingStubTransport(_ =>
+        {
+            int count = Interlocked.Increment(ref polls);
+            if (count == 1)
+            {
+                return $"SUCCESS {{\"operationId\":\"{opId}\",\"success\":true,\"message\":\"uncorrelated\"}}";
+            }
+
+            File.WriteAllText(resultFile, $"{{\"operationId\":\"{opId}\",\"success\":true,\"message\":\"durable\"}}");
+            return "SUCCESS";
+        });
+        using var poller = new OperationPoller(pm, pathResolver, transport, NullLogger.Instance);
+
+        var spec = new OperationPollingSpec<UnityEvalResult>
+        {
+            OperationId = opId,
+            ResultFilePath = resultFile,
+            IsMatch = r => r.OperationId == opId,
+            PollCommand = $"POLL_EVAL {opId}",
+            PollIntervalMs = 10
+        };
+
+        var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal("durable", result.Message);
+        Assert.Equal(2, polls);
+        Assert.False(File.Exists(resultFile));
     }
 
     private sealed class CountingStubTransport : IUnitySocketTransport
