@@ -17,21 +17,7 @@ public sealed class OperationPollingSpec<TResult> where TResult : class, IOperat
     public required string PollCommand { get; init; }
     public int PollTimeoutSeconds { get; init; } = 5;
     public int PollIntervalMs { get; init; } = 500;
-    public bool AdaptivePolling { get; init; } = true;
     public bool ShouldCancelOnAborted { get; init; } = true;
-    /// <summary>
-    /// Requires a matching durable result before accepting a protocol success.
-    /// Explicit negative terminal responses remain authoritative because they
-    /// cannot turn an uncorrelated operation into a false success.
-    /// </summary>
-    public bool RequireDurableResult { get; init; }
-
-    /// <summary>
-    /// Whether to delete the result file upon terminal completion.
-    /// If null (default), only operation-scoped result files (whose filenames contain OperationId) are deleted;
-    /// shared static result files (e.g. unity_refresh_result.json) are preserved.
-    /// </summary>
-    public bool? DeleteResultFileOnCompletion { get; init; }
 
     public Func<TResult, TResult>? OnResultFound { get; init; }
     public Func<CancellationToken, Task>? OnPollTick { get; init; }
@@ -295,7 +281,7 @@ public class OperationPoller : IOperationPoller, IDisposable
                     await spec.OnAfterPoll(pollResp, cancellationToken);
                 }
 
-                int delay = CalculatePollDelay(spec, pollIteration++);
+                int delay = AdaptiveBackoff.CalculateDelayMs(pollIteration++, spec.PollIntervalMs);
                 await resultFileWaiter.WaitAsync(delay, cancellationToken);
             }
         }
@@ -352,28 +338,7 @@ public class OperationPoller : IOperationPoller, IDisposable
 
         if (pollResp.StartsWith("SUCCESS", StringComparison.OrdinalIgnoreCase))
         {
-            if (TryConsumeTerminalResult(spec, out var terminalRes))
-            {
-                return terminalRes!;
-            }
-
-            if (spec.RequireDurableResult)
-            {
-                return null;
-            }
-
-            string payload = ProtocolCodec.StripStatusPrefix(pollResp);
-            var successRes = new TResult
-            {
-                OperationId = spec.OperationId,
-                Success = true,
-                Message = pollResp
-            };
-            if (successRes is UnityOperationResult opRes)
-            {
-                opRes.Payload = ProtocolCodec.UnescapeLine(payload);
-            }
-            return CompleteResult(spec, successRes);
+            return TryConsumeTerminalResult(spec, out var terminalRes) ? terminalRes : null;
         }
 
         return null;
@@ -412,8 +377,7 @@ public class OperationPoller : IOperationPoller, IDisposable
     {
         if (string.IsNullOrEmpty(spec.ResultFilePath)) return;
 
-        bool shouldDelete = spec.DeleteResultFileOnCompletion ?? IsOperationScopedResultFile(spec.ResultFilePath, spec.OperationId);
-        if (!shouldDelete) return;
+        if (!IsOperationScopedResultFile(spec.ResultFilePath, spec.OperationId)) return;
 
         try
         {
@@ -430,15 +394,5 @@ public class OperationPoller : IOperationPoller, IDisposable
         if (string.IsNullOrEmpty(filePath) || string.IsNullOrEmpty(operationId)) return false;
         string fileName = Path.GetFileName(filePath);
         return fileName.Contains(operationId, StringComparison.OrdinalIgnoreCase);
-    }
-
-    internal static int CalculatePollDelay<TResult>(OperationPollingSpec<TResult> spec, int pollIteration) where TResult : class, IOperationResult, new()
-    {
-        if (!spec.AdaptivePolling)
-        {
-            return spec.PollIntervalMs;
-        }
-
-        return AdaptiveBackoff.CalculateDelayMs(pollIteration, spec.PollIntervalMs);
     }
 }

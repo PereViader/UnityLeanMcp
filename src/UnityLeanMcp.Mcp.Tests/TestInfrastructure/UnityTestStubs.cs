@@ -66,7 +66,6 @@ internal sealed class RecordingOperationPoller : IOperationPoller
             var refreshSpec = (OperationPollingSpec<UnityRefreshResult>)(object)spec;
             if (_refresh != null)
             {
-                Assert.True(refreshSpec.RequireDurableResult);
                 return (TResult)(object)await _refresh(refreshSpec, cancellationToken);
             }
 

@@ -353,65 +353,6 @@ public class DecomposedComponentsTests
     }
 
     [Fact]
-    public void OperationPoller_CalculatePollDelay_AdaptiveProgression_BacksOffAndCapsAtPollInterval()
-    {
-        var spec = new OperationPollingSpec<UnityOperationResult>
-        {
-            OperationId = "op1",
-            ResultFilePath = "dummy",
-            IsMatch = _ => true,
-            PollCommand = "POLL op1",
-            PollIntervalMs = 500,
-            AdaptivePolling = true
-        };
-
-        Assert.Equal(10, OperationPoller.CalculatePollDelay(spec, 0));
-        Assert.Equal(25, OperationPoller.CalculatePollDelay(spec, 1));
-        Assert.Equal(50, OperationPoller.CalculatePollDelay(spec, 2));
-        Assert.Equal(100, OperationPoller.CalculatePollDelay(spec, 3));
-        Assert.Equal(250, OperationPoller.CalculatePollDelay(spec, 4));
-        Assert.Equal(500, OperationPoller.CalculatePollDelay(spec, 5));
-        Assert.Equal(500, OperationPoller.CalculatePollDelay(spec, 10));
-    }
-
-    [Fact]
-    public void OperationPoller_CalculatePollDelay_LowIntervalCap_ClampsAdaptiveValues()
-    {
-        var spec = new OperationPollingSpec<UnityOperationResult>
-        {
-            OperationId = "op1",
-            ResultFilePath = "dummy",
-            IsMatch = _ => true,
-            PollCommand = "POLL op1",
-            PollIntervalMs = 40,
-            AdaptivePolling = true
-        };
-
-        Assert.Equal(10, OperationPoller.CalculatePollDelay(spec, 0));
-        Assert.Equal(25, OperationPoller.CalculatePollDelay(spec, 1));
-        Assert.Equal(40, OperationPoller.CalculatePollDelay(spec, 2));
-        Assert.Equal(40, OperationPoller.CalculatePollDelay(spec, 3));
-    }
-
-    [Fact]
-    public void OperationPoller_CalculatePollDelay_AdaptiveDisabled_AlwaysReturnsPollInterval()
-    {
-        var spec = new OperationPollingSpec<UnityOperationResult>
-        {
-            OperationId = "op1",
-            ResultFilePath = "dummy",
-            IsMatch = _ => true,
-            PollCommand = "POLL op1",
-            PollIntervalMs = 500,
-            AdaptivePolling = false
-        };
-
-        Assert.Equal(500, OperationPoller.CalculatePollDelay(spec, 0));
-        Assert.Equal(500, OperationPoller.CalculatePollDelay(spec, 1));
-        Assert.Equal(500, OperationPoller.CalculatePollDelay(spec, 2));
-    }
-
-    [Fact]
     public void DiagnosticFormatter_SanitizeTestStackTrace_SyncTestWithReflectionPlumbing_PreservesUserCodeAndStripsPlumbing()
     {
         var formatter = new DiagnosticFormatter();
@@ -796,7 +737,7 @@ public class DecomposedComponentsTests
         {
             var resolver = new UnityPathResolver(projectRoot);
             var pm = new CountingProcessManager(resolver);
-            var transport = new StubSocketTransport("SUCCESS {\"OperationId\":\"op123\",\"Success\":true,\"Message\":\"Done\"}");
+            var transport = new StubSocketTransport("ERROR: failed");
             var poller = new OperationPoller(pm, resolver, transport);
 
             var spec = new OperationPollingSpec<UnityOperationResult>
@@ -805,13 +746,13 @@ public class DecomposedComponentsTests
                 PollCommand = "POLL op123",
                 ResultFilePath = Path.Combine(projectRoot, "result.json"),
                 IsMatch = r => r.OperationId == "op123",
-                PollIntervalMs = 50,
-                RequireDurableResult = false
+                PollIntervalMs = 50
             };
 
             var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
 
-            Assert.True(result.Success);
+            Assert.False(result.Success);
+            Assert.Equal("POLL op123", transport.LastCommand);
             Assert.Equal(0, pm.IsUnityRunningCallCount);
         }
         finally
@@ -837,8 +778,7 @@ public class DecomposedComponentsTests
                 PollCommand = "POLL op456",
                 ResultFilePath = Path.Combine(projectRoot, "result.json"),
                 IsMatch = r => r.OperationId == "op456",
-                PollIntervalMs = 50,
-                RequireDurableResult = false
+                PollIntervalMs = 50
             };
 
             var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
@@ -872,8 +812,7 @@ public class DecomposedComponentsTests
                 PollCommand = "POLL op_test_exit",
                 ResultFilePath = Path.Combine(projectRoot, "result.json"),
                 IsMatch = r => r.OperationId == "op_test_exit",
-                PollIntervalMs = 50,
-                RequireDurableResult = true
+                PollIntervalMs = 50
             };
 
             var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);

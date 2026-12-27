@@ -2111,104 +2111,13 @@ public class UnityProcessManagerTests
                 IsMatch = r => r.OperationId == opId,
                 PollCommand = $"POLL_REFRESH {opId}",
                 PollTimeoutSeconds = 1,
-                PollIntervalMs = 50,
-                DeleteResultFileOnCompletion = null
+                PollIntervalMs = 50
             };
 
             var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
 
             Assert.True(result.Success);
             Assert.True(File.Exists(resultFile), "Shared static result file should be preserved after terminal read.");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, true); } catch { }
-        }
-    }
-
-    [Fact]
-    public async Task OperationPoller_StaticResultFile_WhenDeleteExplicitlyTrue_DeletesResultFileAfterTerminalRead()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), "test_poller_static_del_" + Guid.NewGuid().ToString("N"));
-        string unityTemp = Path.Combine(tempDir, "Temp");
-        Directory.CreateDirectory(unityTemp);
-
-        try
-        {
-            var pm = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance);
-            var poller = new OperationPoller(pm, pm.PathResolver, new UnitySocketTransport(NullLogger<UnitySocketTransport>.Instance));
-
-            string opId = "refresh_op_456";
-            string resultFile = pm.PathResolver.GetResultFilePath(UnityOperationKind.Refresh);
-            var refreshResult = new UnityRefreshResult
-            {
-                OperationId = opId,
-                Success = true,
-                Message = "Refresh completed"
-            };
-            File.WriteAllText(resultFile, System.Text.Json.JsonSerializer.Serialize(refreshResult));
-            Assert.True(File.Exists(resultFile));
-
-            var spec = new OperationPollingSpec<UnityRefreshResult>
-            {
-                OperationId = opId,
-                ResultFilePath = resultFile,
-                IsMatch = r => r.OperationId == opId,
-                PollCommand = $"POLL_REFRESH {opId}",
-                PollTimeoutSeconds = 1,
-                PollIntervalMs = 50,
-                DeleteResultFileOnCompletion = true
-            };
-
-            var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
-
-            Assert.True(result.Success);
-            Assert.False(File.Exists(resultFile), "Static result file should be deleted when DeleteResultFileOnCompletion is explicitly true.");
-        }
-        finally
-        {
-            try { Directory.Delete(tempDir, true); } catch { }
-        }
-    }
-
-    [Fact]
-    public async Task OperationPoller_OperationScopedResultFile_WhenDeleteExplicitlyFalse_PreservesResultFileAfterTerminalRead()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), "test_poller_scoped_keep_" + Guid.NewGuid().ToString("N"));
-        string unityTemp = Path.Combine(tempDir, "Temp");
-        Directory.CreateDirectory(unityTemp);
-
-        try
-        {
-            var pm = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance);
-            var poller = new OperationPoller(pm, pm.PathResolver, new UnitySocketTransport(NullLogger<UnitySocketTransport>.Instance));
-
-            string opId = "eval_keep_op";
-            string resultFile = pm.PathResolver.GetResultFilePath(UnityOperationKind.Eval, opId);
-            var evalResult = new UnityEvalResult
-            {
-                OperationId = opId,
-                Success = true,
-                Payload = "result_ok"
-            };
-            File.WriteAllText(resultFile, System.Text.Json.JsonSerializer.Serialize(evalResult));
-            Assert.True(File.Exists(resultFile));
-
-            var spec = new OperationPollingSpec<UnityEvalResult>
-            {
-                OperationId = opId,
-                ResultFilePath = resultFile,
-                IsMatch = r => r.OperationId == opId,
-                PollCommand = $"POLL_EVAL {opId}",
-                PollTimeoutSeconds = 1,
-                PollIntervalMs = 50,
-                DeleteResultFileOnCompletion = false
-            };
-
-            var result = await poller.PollOperationUntilTerminalAsync(spec, CancellationToken.None);
-
-            Assert.True(result.Success);
-            Assert.True(File.Exists(resultFile), "Operation-scoped result file should NOT be deleted when DeleteResultFileOnCompletion is false.");
         }
         finally
         {
