@@ -52,7 +52,7 @@ return Inspect.Hierarchy(maxDepth: 3);
 return Inspect.Find("*Player*");
 
 // Capture an off-screen PNG of a prefab without dirtying the scene
-return Inspect.CaptureTarget("Assets/Prefabs/Enemy.prefab");
+return Inspect.CaptureTarget(AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Enemy.prefab"));
 ```
 
 <details>
@@ -201,7 +201,7 @@ Every MCP server launch requires an explicit Unity project root via `--project`/
   ```bash
   npx @modelcontextprotocol/inspector dotnet src/UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll --project src/UnityLeanMcp.Unity3d
   ```
-- **Release versioning:** `.env.shared` is the single source of truth for the package version (`major.minor.patch` or `major.minor.patch-preview.N`). Update only `.env.shared` and run `bash ./build.sh` from the repository root to build `MCP~` and stamp `package.json`.
+- **Release versioning:** `.env.shared` is the single source of truth for the package version (`major.minor.patch` or `major.minor.patch-preview.N`). Update only `.env.shared` and run `bash ./build.sh` from the repository root to publish `MCP~` into the local package and stamp `build/package.json` (`build/` is removed afterward unless `KEEP_BUILD_DIR=1` or `CI=true` is set).
 
 ---
 

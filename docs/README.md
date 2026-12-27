@@ -25,10 +25,11 @@ Read the guide or section affected by the task. Each guide keeps design decision
 
 ## Repository layout
 
-- `src/UnityLeanMcp.Mcp/` — .NET 10 MCP stdio host (`Program.cs` plus `Client/`, `Formatting/`, `Process/`, `Protocol/`, `Tools/`).
+- `src/UnityLeanMcp.Mcp/` — .NET 10 MCP stdio host (`Program.cs` plus `Client/`, `Formatting/`, `Installer/`, `Process/`, `Protocol/`, `Tools/`).
 - `src/UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/Editor/` — Editor-only Unity package (`UnityLeanMcp.Editor.asmdef` plus `Compilation/`, `Eval/`, `Handlers/`, `Inspect/`, `Installer/`, `Protocol/`, `Server/`, `TestsAndCoverage/`).
 - `src/UnityLeanMcp.Mcp.Tests/` — xUnit test suite (`Mcp/`, `Editor/` linked against Editor sources with stubs, `Integration/`, `TestInfrastructure/`, `Fixtures/`).
 - `src/UnityLeanMcp.Unity3d/Assets/Tests/Editor/` — In-Editor NUnit tests and live integration fixtures (`DummyTest.cs`, `RefreshProbe.cs`).
+- `src/UnityLeanMcp.Unity7/` — Unity 7 test project referencing the local package via `Packages/manifest.json`, with Editor test fixtures (`DummyTest.cs`, `RefreshProbe.cs`).
 - `.agents/skills/` — Workspace agent skills (`assess`, `implement-critic`) that route directly to `AGENTS.md` and `docs/`.
 
 ## Maintaining these guides
