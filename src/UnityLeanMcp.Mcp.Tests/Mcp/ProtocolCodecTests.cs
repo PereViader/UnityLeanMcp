@@ -81,4 +81,21 @@ public class ProtocolCodecTests
         Assert.Equal(@"test\", ProtocolCodec.UnescapeLine(@"test\"));
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Hello\nWorld\r\nTab\t\\Slash\"Quote\"")]
+    [InlineData(@"C:\new\read\test\")]
+    public void SharedEditorProtocolCodec_MatchesHostLineCodec(string? input)
+    {
+        string? editorEscaped = UnityLeanMcp.ProtocolCodec.EscapeLine(input);
+        string? hostEscaped = ProtocolCodec.EscapeLine(input);
+        Assert.Equal(hostEscaped, editorEscaped);
+
+        string? editorUnescaped = UnityLeanMcp.ProtocolCodec.UnescapeLine(editorEscaped);
+        string? hostUnescaped = ProtocolCodec.UnescapeLine(hostEscaped);
+        Assert.Equal(hostUnescaped, editorUnescaped);
+        Assert.Equal(input, editorUnescaped);
+    }
+
 }

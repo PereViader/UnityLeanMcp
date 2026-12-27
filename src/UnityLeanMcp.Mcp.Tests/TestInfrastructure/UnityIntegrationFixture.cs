@@ -144,10 +144,21 @@ public class UnityIntegrationFixture : IAsyncLifetime
             }
         }
 
-        string envelopePath = Path.Combine(McpTestClient.GetPackageRoot(), "Editor", "Protocol", "ProjectCommandEnvelope.cs");
-        if (File.Exists(envelopePath) && File.GetLastWriteTimeUtc(envelopePath) > publishedTime)
+        string protocolDir = Path.Combine(McpTestClient.GetPackageRoot(), "Editor", "Protocol");
+        string[] linkedProtocolFiles =
         {
-            return false;
+            "IpcFileNames.cs",
+            "ProjectCommandEnvelope.cs",
+            "ProtocolCodec.cs",
+            "RealPathResolver.cs"
+        };
+        foreach (string fileName in linkedProtocolFiles)
+        {
+            string linkedPath = Path.Combine(protocolDir, fileName);
+            if (!File.Exists(linkedPath) || File.GetLastWriteTimeUtc(linkedPath) > publishedTime)
+            {
+                return false;
+            }
         }
 
         return true;

@@ -1564,12 +1564,6 @@ namespace UnityEditor
 
 namespace UnityLeanMcp
 {
-    internal static class ProtocolCodec
-    {
-        public static string EscapeLine(string? text) => UnityLeanMcp.Mcp.ProtocolCodec.EscapeLine(text) ?? string.Empty;
-        public static string UnescapeLine(string? text) => UnityLeanMcp.Mcp.ProtocolCodec.UnescapeLine(text) ?? string.Empty;
-    }
-
     internal static class UnityLeanMcpServer
     {
         public static bool IsPlayModeActive { get; internal set; }
