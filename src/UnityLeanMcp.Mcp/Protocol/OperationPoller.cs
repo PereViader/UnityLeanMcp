@@ -103,7 +103,7 @@ public class OperationPoller : IOperationPoller, IDisposable
     public async Task CancelOperationAsync(string opId, string kind, CancellationToken cancellationToken = default)
     {
         _logger?.LogInformation("Cancellation requested. Sending CANCEL_OPERATION for {OpId} ({Kind})...", opId, kind);
-        int cancelIteration = 0;
+        int cancelIteration = 1;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -128,14 +128,11 @@ public class OperationPoller : IOperationPoller, IDisposable
             }
             if (!_processManager.IsUnityRunning(out _))
                 return;
-            int delay = cancelIteration switch
+            int delay = AdaptiveBackoff.CalculateDelayMs(cancelIteration, 250);
+            if (cancelIteration < 4)
             {
-                0 => 25,
-                1 => 50,
-                2 => 100,
-                _ => 250
-            };
-            cancelIteration++;
+                cancelIteration++;
+            }
             await Task.Delay(delay, cancellationToken);
         }
     }

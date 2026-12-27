@@ -75,13 +75,16 @@ namespace UnityLeanMcp
             if (string.IsNullOrWhiteSpace(path)) return false;
             if (Path.IsPathRooted(path)) return true;
             if (path[0] == '/' || path[0] == '\\') return true;
-            if (path.Length >= 2 && char.IsLetter(path[0]) && path[1] == ':')
+            if (path.Length >= 2 && IsAsciiLetter(path[0]) && path[1] == ':')
             {
                 if (path.Length == 2 || path[2] == '/' || path[2] == '\\')
                     return true;
             }
             return false;
         }
+
+        private static bool IsAsciiLetter(char c) =>
+            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 
         internal static string NormalizePathRelativeToProject(string path, string projectRoot)
         {

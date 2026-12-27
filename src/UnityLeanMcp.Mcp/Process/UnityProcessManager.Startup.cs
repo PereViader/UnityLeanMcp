@@ -13,9 +13,8 @@ namespace UnityLeanMcp.Mcp;
 public partial class UnityProcessManager
 {
     private const int MaxStartupOutputTailCharacters = 4 * 1024;
-    private ActiveStartupOutput? _activeStartupOutput;
 
-    private sealed class ActiveStartupOutput
+    internal sealed class ActiveStartupOutput
     {
         public StartupOutputCapture Stdout { get; } = new(MaxStartupOutputTailCharacters);
         public StartupOutputCapture Stderr { get; } = new(MaxStartupOutputTailCharacters);
@@ -363,18 +362,13 @@ public partial class UnityProcessManager
                 Message = $"Starting Unity Editor ({modeLabel}, PID {proc.Id})..."
             });
 
-            _activeStartupOutput = startupOutput;
             try
             {
-                await WaitForSocketReadinessAsync(proc, cancellationToken, initialLogOffset, progress);
+                await WaitForSocketReadinessAsync(proc, cancellationToken, initialLogOffset, progress, startupOutput);
             }
             finally
             {
                 startupOutput?.Detach();
-                if (ReferenceEquals(_activeStartupOutput, startupOutput))
-                {
-                    _activeStartupOutput = null;
-                }
             }
         }
     }
@@ -385,7 +379,8 @@ public partial class UnityProcessManager
         Process? startedProcess,
         CancellationToken cancellationToken,
         long initialLogOffset = 0,
-        IProgress<ProgressNotificationValue>? progress = null)
+        IProgress<ProgressNotificationValue>? progress = null,
+        ActiveStartupOutput? startupOutput = null)
     {
         long startupLogOffset = initialLogOffset;
         string pendingLogFragment = string.Empty;
@@ -406,10 +401,10 @@ public partial class UnityProcessManager
 
                 string logSnippet = GetLogSnippet(initialLogOffset);
                 string message = $"Unity background process exited unexpectedly with exit code {startedProcess.ExitCode}.\n{logSnippet}";
-                if (string.IsNullOrWhiteSpace(logSnippet) && _activeStartupOutput != null)
+                if (string.IsNullOrWhiteSpace(logSnippet) && startupOutput != null)
                 {
-                    await Task.WhenAny(_activeStartupOutput.DrainTask, Task.Delay(100, cancellationToken));
-                    string outputTail = _activeStartupOutput.FormatDiagnosticTail();
+                    await Task.WhenAny(startupOutput.DrainTask, Task.Delay(100, cancellationToken));
+                    string outputTail = startupOutput.FormatDiagnosticTail();
                     if (!string.IsNullOrWhiteSpace(outputTail))
                     {
                         message += $"{outputTail}\n";

@@ -662,6 +662,25 @@ Assets/Scripts/Enemy.cs(42,5): warning CS0219: The variable 'bar' is assigned bu
         Assert.Equal("file:///D:/OtherDrive/Assets/Script.cs#L99", FileUriBuilder.BuildFileUri(@"D:\OtherDrive\Assets\Script.cs", 99, "C:/Project"));
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData("Assets/Scripts/Foo.cs", false)]
+    [InlineData("é:/NotAsciiDrive/Foo.cs", false)]
+    [InlineData("C:relative.cs", false)]
+    [InlineData("C:", true)]
+    [InlineData("C:/Assets/Foo.cs", true)]
+    [InlineData(@"C:\Assets\Foo.cs", true)]
+    [InlineData("/Users/dev/Foo.cs", true)]
+    [InlineData("//server/share/Foo.cs", true)]
+    [InlineData(@"\\server\share\Foo.cs", true)]
+    public void IsPathRootedCrossPlatform_MatchesAcrossFileUriBuilderAndRealPathResolver(string? path, bool expected)
+    {
+        Assert.Equal(expected, FileUriBuilder.IsPathRootedCrossPlatform(path));
+        Assert.Equal(expected, UnityLeanMcp.RealPathResolver.IsPathRootedCrossPlatform(path!));
+    }
+
     [Fact]
     public void FormatCompilerDiagnostics_WithPackageDependencyPath_ResolvesAgainstProjectRoot()
     {
