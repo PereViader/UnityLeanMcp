@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 
 namespace UnityLeanMcp
 {
@@ -8,9 +8,10 @@ namespace UnityLeanMcp
     /// </summary>
     internal static class ProtocolCodec
     {
-        public static string EscapeLine(string text)
+#nullable enable
+        public static string? EscapeLine(string? text)
         {
-            if (string.IsNullOrEmpty(text)) return text;
+            if (text == null || text.Length == 0) return text;
             var sb = new StringBuilder(text.Length + 16);
             for (int i = 0; i < text.Length; i++)
             {
@@ -27,9 +28,9 @@ namespace UnityLeanMcp
             return sb.ToString();
         }
 
-        public static string UnescapeLine(string text)
+        public static string? UnescapeLine(string? text)
         {
-            if (string.IsNullOrEmpty(text)) return text;
+            if (text == null || text.Length == 0) return text;
             var sb = new StringBuilder(text.Length);
             for (int i = 0; i < text.Length; i++)
             {
@@ -55,5 +56,6 @@ namespace UnityLeanMcp
             }
             return sb.ToString();
         }
+#nullable restore
     }
 }

@@ -17,9 +17,8 @@ namespace UnityLeanMcp
     {
         internal static List<CoverageFileReport> HarvestCoverageReports(string projectRoot)
         {
-            var normalizedFilters = new List<string> { "" };
             var normalizedPathCache = new Dictionary<string, string>(StringComparer.Ordinal);
-            CollectMatchedAssembliesAndSources(projectRoot, normalizedFilters, normalizedPathCache,
+            CollectMatchedAssembliesAndSources(projectRoot, normalizedPathCache,
                 out var matchedAssemblyNames, out var matchedSourceFiles);
 
             var pointsByFile = new Dictionary<string, List<CoveredSequencePoint>>(RealPathResolver.PathComparer);
@@ -35,7 +34,7 @@ namespace UnityLeanMcp
                     methodsBuffer.Clear();
                     AppendDeclaredMethodsAndConstructors(type, methodsBuffer);
                     for (int i = 0; i < methodsBuffer.Count; i++)
-                        ProcessMethod(methodsBuffer[i], projectRoot, normalizedFilters, pointsByFile, normalizedPathCache);
+                        ProcessMethod(methodsBuffer[i], projectRoot, pointsByFile, normalizedPathCache);
                 }
             }
             return BuildFileReports(pointsByFile, matchedSourceFiles);
@@ -43,7 +42,6 @@ namespace UnityLeanMcp
 
         private static void CollectMatchedAssembliesAndSources(
             string projectRoot,
-            List<string> normalizedFilters,
             Dictionary<string, string> normalizedPathCache,
             out HashSet<string> matchedAssemblyNames,
             out HashSet<string> matchedSourceFiles)
@@ -71,11 +69,8 @@ namespace UnityLeanMcp
                 {
                     if (string.IsNullOrEmpty(srcFile)) continue;
                     string normSrc = GetOrNormalizePath(srcFile, projectRoot, normalizedPathCache);
-                    if (RealPathResolver.MatchesAnyFilter(normSrc, normalizedFilters))
-                    {
-                        matchedAssemblyNames.Add(project.Name);
-                        matchedSourceFiles.Add(normSrc);
-                    }
+                    matchedAssemblyNames.Add(project.Name);
+                    matchedSourceFiles.Add(normSrc);
                 }
             }
         }
@@ -141,7 +136,7 @@ namespace UnityLeanMcp
                     methodLinesBuffer));
             }
 
-            // Add any compiled source files matching the filters that had 0 sequence points (e.g. interfaces/enums).
+            // Add any compiled source files that had 0 sequence points (e.g. interfaces/enums).
             if (matchedSourceFiles != null)
             {
                 foreach (var srcFile in matchedSourceFiles)
@@ -164,30 +159,9 @@ namespace UnityLeanMcp
             List<int> methodLinesBuffer)
         {
             int totalPoints = points.Count;
-            int coveredPoints = 0;
             fileUncoveredLines.Clear();
             uncoveredLinesByMethod.Clear();
-
-            for (int i = 0; i < totalPoints; i++)
-            {
-                var pt = points[i];
-                if (pt.hitCount > 0)
-                {
-                    coveredPoints++;
-                    continue;
-                }
-
-                int line = (int)pt.line;
-                fileUncoveredLines.Add(line);
-
-                string methodName = GetCachedFriendlyMethodName(pt.method, methodNameCache);
-                if (!uncoveredLinesByMethod.TryGetValue(methodName, out var methodLines))
-                {
-                    methodLines = new HashSet<int>();
-                    uncoveredLinesByMethod[methodName] = methodLines;
-                }
-                methodLines.Add(line);
-            }
+            int coveredPoints = AggregateUncoveredLines(points, ref methodNameCache, ref uncoveredLinesByMethod, fileUncoveredLines);
 
             int[] uncoveredLines;
             List<UncoveredMethodSpan> uncoveredSpans;
@@ -293,19 +267,8 @@ namespace UnityLeanMcp
             }
         }
 
-        internal static void ProcessType(
-            Type type, string projectRoot, List<string> filters,
-            Dictionary<string, List<CoveredSequencePoint>> pointsByFile,
-            HashSet<Type> visitedTypes, Dictionary<string, string> normalizedPathCache = null)
-        {
-            normalizedPathCache ??= new Dictionary<string, string>(StringComparer.Ordinal);
-            var methods = GetAllMethodsAndConstructorsRecursive(type, visitedTypes);
-            for (int i = 0; i < methods.Count; i++)
-                ProcessMethod(methods[i], projectRoot, filters, pointsByFile, normalizedPathCache);
-        }
-
         internal static void ProcessMethod(
-            MethodBase method, string projectRoot, List<string> filters,
+            MethodBase method, string projectRoot,
             Dictionary<string, List<CoveredSequencePoint>> pointsByFile,
             Dictionary<string, string> normalizedPathCache = null)
         {
@@ -322,8 +285,6 @@ namespace UnityLeanMcp
                 if (sp.line == 0xfeefee || sp.line == 0 || sp.line > int.MaxValue || string.IsNullOrEmpty(sp.filename))
                     continue;
                 string normFile = GetOrNormalizePath(sp.filename, projectRoot, normalizedPathCache);
-                if (!RealPathResolver.MatchesAnyFilter(normFile, filters))
-                    continue;
                 var point = sp;
                 point.filename = normFile;
                 if (point.method == null) point.method = method;
@@ -420,26 +381,46 @@ namespace UnityLeanMcp
 
             Dictionary<string, HashSet<int>> uncoveredLinesByMethod = null;
             Dictionary<MethodBase, string> methodNameCache = null;
-            for (int i = 0; i < points.Count; i++)
-            {
-                var pt = points[i];
-                if (pt.hitCount > 0) continue;
-
-                uncoveredLinesByMethod ??= new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
-                methodNameCache ??= new Dictionary<MethodBase, string>();
-                string name = GetCachedFriendlyMethodName(pt.method, methodNameCache);
-                if (!uncoveredLinesByMethod.TryGetValue(name, out var lines))
-                {
-                    lines = new HashSet<int>();
-                    uncoveredLinesByMethod[name] = lines;
-                }
-                lines.Add((int)pt.line);
-            }
+            AggregateUncoveredLines(points, ref methodNameCache, ref uncoveredLinesByMethod);
 
             if (uncoveredLinesByMethod == null)
                 return new List<UncoveredMethodSpan>();
 
             return BuildUncoveredSpansFromMethodLines(uncoveredLinesByMethod, new List<int>());
+        }
+
+        private static int AggregateUncoveredLines(
+            List<CoveredSequencePoint> points,
+            ref Dictionary<MethodBase, string> methodNameCache,
+            ref Dictionary<string, HashSet<int>> uncoveredLinesByMethod,
+            HashSet<int> fileUncoveredLines = null)
+        {
+            int coveredPoints = 0;
+            for (int i = 0; i < points.Count; i++)
+            {
+                var pt = points[i];
+                if (pt.hitCount > 0)
+                {
+                    coveredPoints++;
+                    continue;
+                }
+
+                methodNameCache ??= new Dictionary<MethodBase, string>();
+                uncoveredLinesByMethod ??= new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
+
+                int line = (int)pt.line;
+                fileUncoveredLines?.Add(line);
+
+                string methodName = GetCachedFriendlyMethodName(pt.method, methodNameCache);
+                if (!uncoveredLinesByMethod.TryGetValue(methodName, out var methodLines))
+                {
+                    methodLines = new HashSet<int>();
+                    uncoveredLinesByMethod[methodName] = methodLines;
+                }
+                methodLines.Add(line);
+            }
+
+            return coveredPoints;
         }
 
         private static string GetCachedFriendlyMethodName(MethodBase method, Dictionary<MethodBase, string> cache)

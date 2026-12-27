@@ -109,7 +109,7 @@ namespace UnityLeanMcp
                 throw new ArgumentException("Invalid operation id.", nameof(operationId));
             }
 
-            return Path.Combine(TempDir, $"unity_refresh_{operationId}.json");
+            return Path.Combine(TempDir, IpcFileNames.GetRefreshResultFileName(operationId));
         }
         public static string TestRunningFile
         {
@@ -148,7 +148,7 @@ namespace UnityLeanMcp
                 throw new ArgumentException("Invalid operation id.", nameof(operationId));
             }
 
-            return Path.Combine(TempDir, $"unity_eval_{operationId}.json");
+            return Path.Combine(TempDir, IpcFileNames.GetEvalResultFileName(operationId));
         }
 
         public static string GetTestResultsFile(string operationId)
@@ -163,7 +163,7 @@ namespace UnityLeanMcp
                 throw new ArgumentException("Invalid operation id.", nameof(operationId));
             }
 
-            return Path.Combine(TempDir, $"unity_test_{operationId}.json");
+            return Path.Combine(TempDir, IpcFileNames.GetTestResultFileName(operationId));
         }
 
         public static string GetResultFilePath(string kind, string operationId = null)
@@ -231,14 +231,14 @@ namespace UnityLeanMcp
 
         private static void InitializeFromProjectRoot(string projectRoot)
         {
-            string tempDir = Path.Combine(projectRoot, "Temp");
+            string tempDir = Path.Combine(projectRoot, IpcFileNames.TempDirectory);
             s_ProjectRoot = projectRoot;
-            s_PortFile = Path.Combine(tempDir, "unity_lean_mcp_port.txt");
-            s_DiagnosticsFile = Path.Combine(tempDir, "unity_compilation_errors.txt");
-            s_RefreshResultFile = Path.Combine(tempDir, "unity_refresh_result.json");
-            s_TestRunningFile = Path.Combine(tempDir, "unity_test_running.txt");
-            s_TestResultsFile = Path.Combine(tempDir, "unity_test_results.json");
-            s_EvalResultFile = Path.Combine(tempDir, "unity_eval_result.json");
+            s_PortFile = Path.Combine(tempDir, IpcFileNames.Port);
+            s_DiagnosticsFile = Path.Combine(tempDir, IpcFileNames.CompilationErrors);
+            s_RefreshResultFile = Path.Combine(tempDir, IpcFileNames.RefreshResult);
+            s_TestRunningFile = Path.Combine(tempDir, IpcFileNames.TestRunning);
+            s_TestResultsFile = Path.Combine(tempDir, IpcFileNames.TestResults);
+            s_EvalResultFile = Path.Combine(tempDir, IpcFileNames.EvalResult);
             s_WorkerLogFile = Path.Combine(tempDir, "unity_lean_mcp_worker.log");
             s_TempDir = tempDir;
             s_Initialized = true;

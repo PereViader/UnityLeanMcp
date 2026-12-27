@@ -40,7 +40,7 @@ public static class McpInstaller
         string pluginJsonPath = Path.Combine(pluginDir, "plugin.json");
         if (!File.Exists(pluginJsonPath))
         {
-            McpConfigurationWriter.WriteAtomic(
+            FileIoRetryHelper.WriteTextAtomically(
                 pluginJsonPath,
                 $"{{\n  \"name\": \"{McpConfigurationPaths.AntigravityPluginName}\"\n}}\n");
         }

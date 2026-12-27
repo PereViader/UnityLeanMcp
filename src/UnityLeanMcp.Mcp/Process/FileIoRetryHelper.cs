@@ -262,14 +262,20 @@ internal static class FileIoRetryHelper
 
     internal static void WriteTextAtomically(string path, string content)
     {
-        string? directory = Path.GetDirectoryName(path);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            throw new ArgumentException("The target path cannot be null or empty.", nameof(path));
+        }
+
+        string fullPath = Path.GetFullPath(path);
+        string? directory = Path.GetDirectoryName(fullPath);
         if (string.IsNullOrWhiteSpace(directory))
         {
             throw new ArgumentException("The target path must include a directory.", nameof(path));
         }
 
         Directory.CreateDirectory(directory);
-        string temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
+        string temporaryPath = $"{fullPath}.{Guid.NewGuid():N}.tmp";
         try
         {
             using (var stream = new FileStream(
@@ -287,7 +293,7 @@ internal static class FileIoRetryHelper
 
             // Holding the startup lock prevents concurrent publication races while
             // replacing any stale PID pointer or identity record from a prior run.
-            File.Move(temporaryPath, path, overwrite: true);
+            File.Move(temporaryPath, fullPath, overwrite: true);
         }
         finally
         {

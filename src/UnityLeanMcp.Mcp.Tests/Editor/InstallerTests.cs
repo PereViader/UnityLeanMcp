@@ -1040,41 +1040,45 @@ public class InstallerTests
     }
 
     [Fact]
-    public void McpConfigurationPaths_TryGetWorkspaceRelativeMcpPath_WhenInsideRepository_ReturnsFormattedVariablePath()
+    public void McpConfigurationPaths_TryGetWorkspaceRelativePath_WhenInsideRepositoryAndPreservingTrailingSlash_ReturnsFormattedVariablePath()
     {
         string repositoryRoot = Path.Combine(Path.GetTempPath(), "mcp_paths_" + Guid.NewGuid().ToString("N"));
         string mcpDirectory = Path.Combine(repositoryRoot, "src", "UnityProject", "Packages", "com.example.mcp", "MCP~") + "/";
 
         try
         {
-            bool vsSuccess = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+            bool vsSuccess = McpConfigurationPaths.TryGetWorkspaceRelativePath(
                 repositoryRoot,
                 mcpDirectory,
                 Path.Combine(repositoryRoot, ".vscode", "mcp.json"),
+                preserveTrailingSlash: true,
                 out string? vsPath);
             Assert.True(vsSuccess);
             Assert.Equal("${workspaceFolder}/src/UnityProject/Packages/com.example.mcp/MCP~/", vsPath);
 
-            bool claudeSuccess = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+            bool claudeSuccess = McpConfigurationPaths.TryGetWorkspaceRelativePath(
                 repositoryRoot,
                 mcpDirectory,
                 Path.Combine(repositoryRoot, ".mcp.json"),
+                preserveTrailingSlash: true,
                 out string? claudePath);
             Assert.True(claudeSuccess);
             Assert.Equal("${CLAUDE_PROJECT_DIR:-.}/src/UnityProject/Packages/com.example.mcp/MCP~/", claudePath);
 
-            bool agySuccess = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+            bool agySuccess = McpConfigurationPaths.TryGetWorkspaceRelativePath(
                 repositoryRoot,
                 mcpDirectory,
                 Path.Combine(repositoryRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json"),
+                preserveTrailingSlash: true,
                 out string? agyPath);
             Assert.True(agySuccess);
             Assert.Equal("${PLUGIN_ROOT}/../../../src/UnityProject/Packages/com.example.mcp/MCP~/", agyPath);
 
-            bool cursorSuccess = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+            bool cursorSuccess = McpConfigurationPaths.TryGetWorkspaceRelativePath(
                 repositoryRoot,
                 mcpDirectory,
                 Path.Combine(repositoryRoot, ".cursor", "mcp.json"),
+                preserveTrailingSlash: true,
                 out _);
             Assert.False(cursorSuccess);
         }
@@ -1163,7 +1167,7 @@ public class InstallerTests
     }
 
     [Fact]
-    public void McpConfigurationPaths_TryGetWorkspaceRelativeProjectPath_CoversAllCases()
+    public void McpConfigurationPaths_TryGetWorkspaceRelativePath_WithoutTrailingSlash_CoversAllCases()
     {
         string repositoryRoot = Path.Combine(Path.GetTempPath(), "mcp_proj_paths_" + Guid.NewGuid().ToString("N"));
         string subProject = Path.Combine(repositoryRoot, "src", "UnityProject");
@@ -1171,23 +1175,23 @@ public class InstallerTests
 
         try
         {
-            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
-                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".vscode", "mcp.json"), out string? vsSub));
+            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativePath(
+                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".vscode", "mcp.json"), preserveTrailingSlash: false, out string? vsSub));
             Assert.Equal("${workspaceFolder}/src/UnityProject", vsSub);
 
-            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
-                repositoryRoot, repositoryRoot, Path.Combine(repositoryRoot, ".mcp.json"), out string? claudeRoot));
+            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativePath(
+                repositoryRoot, repositoryRoot, Path.Combine(repositoryRoot, ".mcp.json"), preserveTrailingSlash: false, out string? claudeRoot));
             Assert.Equal("${CLAUDE_PROJECT_DIR:-.}", claudeRoot);
 
-            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
-                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json"), out string? agySub));
+            Assert.True(McpConfigurationPaths.TryGetWorkspaceRelativePath(
+                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".agents", "plugins", "unity-lean-mcp", "mcp_config.json"), preserveTrailingSlash: false, out string? agySub));
             Assert.Equal("${PLUGIN_ROOT}/../../../src/UnityProject", agySub);
 
-            Assert.False(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
-                repositoryRoot, externalProject, Path.Combine(repositoryRoot, ".vscode", "mcp.json"), out _));
+            Assert.False(McpConfigurationPaths.TryGetWorkspaceRelativePath(
+                repositoryRoot, externalProject, Path.Combine(repositoryRoot, ".vscode", "mcp.json"), preserveTrailingSlash: false, out _));
 
-            Assert.False(McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(
-                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".cursor", "mcp.json"), out _));
+            Assert.False(McpConfigurationPaths.TryGetWorkspaceRelativePath(
+                repositoryRoot, subProject, Path.Combine(repositoryRoot, ".cursor", "mcp.json"), preserveTrailingSlash: false, out _));
         }
         finally
         {
@@ -1330,15 +1334,16 @@ public class InstallerTests
     }
 
     [Fact]
-    public void McpConfigurationPaths_TryGetWorkspaceRelativeMcpPath_WhenOutsideRepository_ReturnsFalse()
+    public void McpConfigurationPaths_TryGetWorkspaceRelativePath_WhenOutsideRepository_ReturnsFalse()
     {
         string repositoryRoot = Path.Combine(Path.GetTempPath(), "mcp_paths_" + Guid.NewGuid().ToString("N"));
         string externalPackage = Path.Combine(Path.GetTempPath(), "mcp_package_" + Guid.NewGuid().ToString("N"), "MCP~") + "/";
 
-        bool success = McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(
+        bool success = McpConfigurationPaths.TryGetWorkspaceRelativePath(
             repositoryRoot,
             externalPackage,
             Path.Combine(repositoryRoot, ".vscode", "mcp.json"),
+            preserveTrailingSlash: true,
             out _);
 
         Assert.False(success);

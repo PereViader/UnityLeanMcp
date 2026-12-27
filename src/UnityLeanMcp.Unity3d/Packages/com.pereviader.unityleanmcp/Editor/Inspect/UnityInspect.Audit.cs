@@ -88,7 +88,7 @@ namespace UnityLeanMcp
                     return AuditActiveEnvironment(maxIssuesPerCategory, auditContext, effectiveToken);
                 }
 
-                string clean = NormalizeAuditTarget(targetOrAssetPath);
+                string clean = NormalizeProjectRelativePath(targetOrAssetPath);
 
                 // 1. Check active Prefab Stage match
                 PrefabStage stage = GetCurrentPrefabStageSafe();
@@ -270,7 +270,7 @@ namespace UnityLeanMcp
             }
 
             var prefabPaths = new List<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var seen = new HashSet<string>(RealPathResolver.PathComparer);
 
             if (guids != null)
             {
@@ -605,24 +605,6 @@ namespace UnityLeanMcp
             return "hierarchy";
         }
 
-        private static string NormalizeAuditTarget(string rawTarget)
-        {
-            string clean = rawTarget.Trim().Replace('\\', '/');
-            while (clean.StartsWith("./", StringComparison.Ordinal))
-            {
-                clean = clean.Substring(2);
-            }
-            while (clean.StartsWith("/", StringComparison.Ordinal) && clean.Length > 1)
-            {
-                clean = clean.TrimStart('/');
-            }
-            while (clean.EndsWith("/", StringComparison.Ordinal) && clean.Length > 1)
-            {
-                clean = clean.Substring(0, clean.Length - 1);
-            }
-            return clean;
-        }
-
         private static bool IsProjectFolder(string cleanPath)
         {
             if (string.IsNullOrEmpty(cleanPath)) return false;
@@ -636,14 +618,14 @@ namespace UnityLeanMcp
                 }
             }
 
-            if (string.Equals(cleanPath, "Assets", StringComparison.Ordinal) ||
-                string.Equals(cleanPath, "Packages", StringComparison.Ordinal))
+            if (string.Equals(cleanPath, "Assets", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cleanPath, "Packages", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
 
-            if (!cleanPath.StartsWith("Assets/", StringComparison.Ordinal) &&
-                !cleanPath.StartsWith("Packages/", StringComparison.Ordinal))
+            if (!cleanPath.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) &&
+                !cleanPath.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -661,10 +643,10 @@ namespace UnityLeanMcp
         private static bool IsPathUnderFolder(string assetPath, string folderPath)
         {
             if (string.IsNullOrEmpty(assetPath) || string.IsNullOrEmpty(folderPath)) return false;
-            if (string.Equals(assetPath, folderPath, StringComparison.Ordinal)) return true;
+            if (string.Equals(assetPath, folderPath, RealPathResolver.PathComparison)) return true;
 
             string prefix = folderPath.EndsWith("/", StringComparison.Ordinal) ? folderPath : folderPath + "/";
-            return assetPath.StartsWith(prefix, StringComparison.Ordinal);
+            return assetPath.StartsWith(prefix, RealPathResolver.PathComparison);
         }
 
         private static bool TryResolvePrefabAssetPath(

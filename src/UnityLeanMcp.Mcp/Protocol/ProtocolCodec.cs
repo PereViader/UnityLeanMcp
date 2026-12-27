@@ -1,5 +1,4 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Text;
 
 namespace UnityLeanMcp.Mcp;
 
@@ -14,58 +13,16 @@ public static class ProtocolCodec
     /// Does not escape quotes, preserving them as literal characters.
     /// </summary>
     [return: NotNullIfNotNull(nameof(text))]
-    public static string? EscapeLine(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return text;
-        var sb = new StringBuilder(text.Length + 16);
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
-            switch (c)
-            {
-                case '\\': sb.Append(@"\\"); break;
-                case '\r': sb.Append(@"\r"); break;
-                case '\n': sb.Append(@"\n"); break;
-                case '\t': sb.Append(@"\t"); break;
-                default: sb.Append(c); break;
-            }
-        }
-        return sb.ToString();
-    }
+    public static string? EscapeLine(string? text) =>
+        text is null ? null : UnityLeanMcp.ProtocolCodec.EscapeLine(text)!;
 
     /// <summary>
     /// Unescapes a full line payload by unescaping \\, \r, \n, \t.
     /// Does not unescape quotes.
     /// </summary>
     [return: NotNullIfNotNull(nameof(text))]
-    public static string? UnescapeLine(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return text;
-        var sb = new StringBuilder(text.Length);
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
-            if (c == '\\' && i + 1 < text.Length)
-            {
-                char next = text[i + 1];
-                switch (next)
-                {
-                    case '\\': sb.Append('\\'); i++; break;
-                    case 'r': sb.Append('\r'); i++; break;
-                    case 'n': sb.Append('\n'); i++; break;
-                    case 't': sb.Append('\t'); i++; break;
-                    default:
-                        sb.Append('\\');
-                        break;
-                }
-            }
-            else
-            {
-                sb.Append(c);
-            }
-        }
-        return sb.ToString();
-    }
+    public static string? UnescapeLine(string? text) =>
+        text is null ? null : UnityLeanMcp.ProtocolCodec.UnescapeLine(text)!;
 
     /// <summary>
     /// Strips protocol status prefixes (ERROR, FAILURE, SUCCESS, INTERRUPTION followed by ':' or ' ')

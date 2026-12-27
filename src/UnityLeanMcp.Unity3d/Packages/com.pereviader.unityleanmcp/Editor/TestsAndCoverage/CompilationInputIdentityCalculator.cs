@@ -91,8 +91,7 @@ namespace UnityLeanMcp
 
         internal static string ComputeCompilationInputIdentity(out string diskFilesIdentity)
         {
-            var projects = UnityRuntimeCompat.GetCompiledProjects() ?? Array.Empty<CompiledProjectSnapshot>();
-            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
+            GetCurrentInputs(out var projects, out var userPrecompiled);
             return ComputeCompilationInputIdentity(projects, userPrecompiled, out diskFilesIdentity);
         }
 
@@ -163,11 +162,7 @@ namespace UnityLeanMcp
                     AppendIdentity(manifest, "compiler-optimization", compilerOptions.CodeOptimization);
                     AppendIdentity(manifest, "compiler-language-version", compilerOptions.LanguageVersion);
                     AppendIdentity(manifest, "compiler-arguments", string.Join("\u001f", compilerOptions.AdditionalCompilerArguments ?? new string[0]));
-                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-response", compilerOptions.ResponseFiles, projectRoot);
-                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-config", new[] { compilerOptions.AnalyzerConfigPath }, projectRoot);
-                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-additional", compilerOptions.RoslynAdditionalFilePaths, projectRoot);
-                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-dll", compilerOptions.RoslynAnalyzerDllPaths, projectRoot);
-                    AddCompilerOptionFiles(manifest, contentPaths, "compiler-analyzer-rules", new[] { compilerOptions.RoslynAnalyzerRulesetPath }, projectRoot);
+                    AddCompilerOptionFiles(contentPaths, compilerOptions, projectRoot, manifest);
                 }
             }
 
@@ -177,22 +172,7 @@ namespace UnityLeanMcp
                 contentPaths.Add(path);
             }
 
-            string[] orderedPaths = new string[contentPaths.Count];
-            contentPaths.CopyTo(orderedPaths);
-            string[] digests = ComputeFileDigests(orderedPaths, immutableRoots);
-
-            for (int i = 0; i < orderedPaths.Length; i++)
-            {
-                string path = orderedPaths[i];
-                string digest = digests[i];
-                AppendIdentity(manifest, "input-path", path);
-                AppendIdentity(manifest, "input-content", digest);
-                if (diskPaths.Contains(path))
-                {
-                    AppendIdentity(diskManifest, "input-path", path);
-                    AppendIdentity(diskManifest, "input-content", digest);
-                }
-            }
+            HashAndAppendInputFiles(contentPaths, immutableRoots, manifest, diskPaths, diskManifest);
 
             using (var sha = SHA256.Create())
             {
@@ -203,8 +183,7 @@ namespace UnityLeanMcp
 
         internal static string ComputeCompilationInputFilesIdentity()
         {
-            var projects = UnityRuntimeCompat.GetCompiledProjects() ?? Array.Empty<CompiledProjectSnapshot>();
-            string[] userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
+            GetCurrentInputs(out var projects, out var userPrecompiled);
             return ComputeCompilationInputFilesIdentity(projects, userPrecompiled);
         }
 
@@ -218,20 +197,43 @@ namespace UnityLeanMcp
             userPrecompiled = userPrecompiled ?? new string[0];
             var diskPaths = CollectCompilationInputFiles(projectRoot, immutableRoots, projects, userPrecompiled);
 
-            string[] orderedPaths = new string[diskPaths.Count];
-            diskPaths.CopyTo(orderedPaths);
-            string[] digests = ComputeFileDigests(orderedPaths, immutableRoots);
-
             var manifest = new StringBuilder();
-            for (int i = 0; i < orderedPaths.Length; i++)
-            {
-                AppendIdentity(manifest, "input-path", orderedPaths[i]);
-                AppendIdentity(manifest, "input-content", digests[i]);
-            }
+            HashAndAppendInputFiles(diskPaths, immutableRoots, manifest);
 
             using (var sha = SHA256.Create())
             {
                 return ComputeHexDigest(sha, manifest.ToString());
+            }
+        }
+
+        private static void GetCurrentInputs(out CompiledProjectSnapshot[] projects, out string[] userPrecompiled)
+        {
+            projects = UnityRuntimeCompat.GetCompiledProjects() ?? Array.Empty<CompiledProjectSnapshot>();
+            userPrecompiled = CompilationPipeline.GetPrecompiledAssemblyPaths(CompilationPipeline.PrecompiledAssemblySources.UserAssembly) ?? new string[0];
+        }
+
+        private static void HashAndAppendInputFiles(
+            SortedSet<string> paths,
+            ImmutablePathRoots immutableRoots,
+            StringBuilder manifest,
+            SortedSet<string> diskPaths = null,
+            StringBuilder diskManifest = null)
+        {
+            string[] orderedPaths = new string[paths.Count];
+            paths.CopyTo(orderedPaths);
+            string[] digests = ComputeFileDigests(orderedPaths, immutableRoots);
+
+            for (int i = 0; i < orderedPaths.Length; i++)
+            {
+                string path = orderedPaths[i];
+                string digest = digests[i];
+                AppendIdentity(manifest, "input-path", path);
+                AppendIdentity(manifest, "input-content", digest);
+                if (diskPaths != null && diskManifest != null && diskPaths.Contains(path))
+                {
+                    AppendIdentity(diskManifest, "input-path", path);
+                    AppendIdentity(diskManifest, "input-content", digest);
+                }
             }
         }
 
@@ -293,37 +295,45 @@ namespace UnityLeanMcp
                     return cached.Digest;
                 }
 
-                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 16384, FileOptions.SequentialScan))
+                if (!TryComputeFileDigest(path, sha, out string digest))
+                    return "missing";
+
+                s_ImmutablePackageFileDigestCache[path] = new CachedFileDigest
                 {
-                    string digest = FormatHexUpper(sha.ComputeHash(stream));
-                    s_ImmutablePackageFileDigestCache[path] = new CachedFileDigest
-                    {
-                        Length = length,
-                        LastWriteUtcTicks = writeTicks,
-                        Digest = digest
-                    };
-                    return digest;
-                }
+                    Length = length,
+                    LastWriteUtcTicks = writeTicks,
+                    Digest = digest
+                };
+                return digest;
             }
 
+            return TryComputeFileDigest(path, sha, out string mutableDigest) ? mutableDigest : "missing";
+        }
+
+        private static bool TryComputeFileDigest(string path, SHA256 sha, out string digest)
+        {
             try
             {
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 16384, FileOptions.SequentialScan))
                 {
-                    return FormatHexUpper(sha.ComputeHash(stream));
+                    digest = FormatHexUpper(sha.ComputeHash(stream));
+                    return true;
                 }
             }
             catch (FileNotFoundException)
             {
-                return "missing";
+                digest = null;
+                return false;
             }
             catch (DirectoryNotFoundException)
             {
-                return "missing";
+                digest = null;
+                return false;
             }
             catch (UnauthorizedAccessException) when (Directory.Exists(path))
             {
-                return "missing";
+                digest = null;
+                return false;
             }
         }
 
@@ -383,12 +393,7 @@ namespace UnityLeanMcp
                     paths.Add(ResolveCompilerPath(source, projectRoot));
                 if (project.CompilerOptions != null)
                 {
-                    var options = project.CompilerOptions;
-                    AddPaths(paths, options.ResponseFiles, projectRoot);
-                    AddPaths(paths, new[] { options.AnalyzerConfigPath }, projectRoot);
-                    AddPaths(paths, options.RoslynAdditionalFilePaths, projectRoot);
-                    AddPaths(paths, options.RoslynAnalyzerDllPaths, projectRoot);
-                    AddPaths(paths, new[] { options.RoslynAnalyzerRulesetPath }, projectRoot);
+                    AddCompilerOptionFiles(paths, project.CompilerOptions, projectRoot);
                 }
             }
 
@@ -446,19 +451,29 @@ namespace UnityLeanMcp
                 fileName.EndsWith(".dll.meta", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static void AddPaths(SortedSet<string> paths, string[] values, string projectRoot)
+        private static void AddCompilerOptionFiles(
+            SortedSet<string> targetPaths,
+            ScriptCompilerOptions options,
+            string projectRoot,
+            StringBuilder manifest = null)
         {
-            foreach (string value in values ?? new string[0])
-                if (!string.IsNullOrWhiteSpace(value)) paths.Add(ResolveCompilerPath(value, projectRoot));
+            AddCompilerOptionFileGroup(manifest, targetPaths, "compiler-response", options.ResponseFiles, projectRoot);
+            AddCompilerOptionFileGroup(manifest, targetPaths, "compiler-analyzer-config", new[] { options.AnalyzerConfigPath }, projectRoot);
+            AddCompilerOptionFileGroup(manifest, targetPaths, "compiler-analyzer-additional", options.RoslynAdditionalFilePaths, projectRoot);
+            AddCompilerOptionFileGroup(manifest, targetPaths, "compiler-analyzer-dll", options.RoslynAnalyzerDllPaths, projectRoot);
+            AddCompilerOptionFileGroup(manifest, targetPaths, "compiler-analyzer-rules", new[] { options.RoslynAnalyzerRulesetPath }, projectRoot);
         }
 
-        private static void AddCompilerOptionFiles(StringBuilder manifest, SortedSet<string> contentPaths, string name, string[] paths, string projectRoot)
+        private static void AddCompilerOptionFileGroup(StringBuilder manifest, SortedSet<string> contentPaths, string name, string[] paths, string projectRoot)
         {
             foreach (string path in paths ?? new string[0])
             {
                 if (string.IsNullOrWhiteSpace(path)) continue;
                 string resolved = ResolveCompilerPath(path, projectRoot);
-                AppendIdentity(manifest, name, resolved);
+                if (manifest != null)
+                {
+                    AppendIdentity(manifest, name, resolved);
+                }
                 contentPaths.Add(resolved);
             }
         }

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text;
 using UnityEditor;
+using UnityEditor.TestTools.TestRunner.Api;
 using UnityLeanMcp;
 
 namespace UnityLeanMcp.Mcp.Tests;
@@ -20,8 +21,8 @@ public sealed class OperationIdValidationTests : IDisposable
         UnityCommandGate.ForceReset();
         UnityCommandGate.RetryThrottleMs = 0;
         SessionState.EraseString("UnityLeanMcp_PendingResult");
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         CancelOperationHandler.CancelRouteHook = null;
         UnityCommandGate.WriteAtomicHook = null;
         UnityLeanMcpDispatcher.Clear();
@@ -343,6 +344,69 @@ public sealed class OperationIdValidationTests : IDisposable
         Assert.Equal("ERROR: Missing operation id or test parameters", response);
     }
 
+    [Fact]
+    public void CancelOperationHandler_IsTerminalInterruptedResult_ScopesProbeToOperationKind()
+    {
+        const string opId = "kind-scoped-op";
+        string testPath = UnityLeanMcpPaths.GetTestResultsFile(opId);
+        string evalPath = UnityLeanMcpPaths.GetEvalResultFile(opId);
+        string refreshPath = UnityLeanMcpPaths.GetRefreshResultFile(opId);
+
+        File.WriteAllText(testPath, "{\"runId\":\"" + opId + "\",\"success\":false,\"resultState\":\"Cancelled\"}");
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Recompile, opId));
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(opId));
+
+        File.Delete(testPath);
+        File.WriteAllText(evalPath, "{\"runId\":\"" + opId + "\",\"success\":false,\"interrupted\":true}");
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
+
+        File.Delete(evalPath);
+        File.WriteAllText(refreshPath, "{\"operationId\":\"" + opId + "\",\"completed\":true,\"interrupted\":true}");
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Recompile, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
+
+        // Unknown kind falls back to checking all three files.
+        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult("unknown-kind", opId));
+        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, "../invalid"));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("op_123-abc.4")]
+    public void HostAndEditorPathResolvers_ShareIdenticalIpcFilePaths(string? operationId)
+    {
+        var host = new UnityPathResolver(_root);
+        UnityLeanMcpPaths.ProjectRoot = host.ProjectRoot;
+
+        Assert.Equal(host.TempDir, UnityLeanMcpPaths.TempDir);
+        Assert.Equal(host.PortFile, UnityLeanMcpPaths.PortFile);
+        Assert.Equal(host.CompilationErrorsFile, UnityLeanMcpPaths.DiagnosticsFile);
+        Assert.Equal(host.TestRunningFile, UnityLeanMcpPaths.TestRunningFile);
+
+        Assert.Equal(
+            host.GetResultFilePath(UnityOperationKind.Refresh, operationId),
+            UnityLeanMcpPaths.GetRefreshResultFile(operationId!));
+        Assert.Equal(
+            host.GetResultFilePath(UnityOperationKind.Recompile, operationId),
+            UnityLeanMcpPaths.GetResultFilePath(OperationKinds.Recompile, operationId!));
+        Assert.Equal(
+            host.GetResultFilePath(UnityOperationKind.Eval, operationId),
+            UnityLeanMcpPaths.GetEvalResultFile(operationId!));
+        Assert.Equal(
+            host.GetResultFilePath(UnityOperationKind.Test, operationId),
+            UnityLeanMcpPaths.GetTestResultsFile(operationId!));
+
+        Assert.NotEqual(host.LogFile, UnityLeanMcpPaths.LogFile);
+    }
+
     private sealed class CompilationProbe(string kind) : CompilationCommandHandlerBase
     {
         public int Executions { get; private set; }
@@ -355,7 +419,7 @@ public sealed class OperationIdValidationTests : IDisposable
     {
         UnityCommandGate.ForceReset();
         SessionState.EraseString("UnityLeanMcp_PendingResult");
-        RunTestsHandler.Active = false;
+        TestRunnerApi.Active = false;
         CancelOperationHandler.CancelRouteHook = null;
         UnityCommandGate.WriteAtomicHook = null;
         UnityLeanMcpDispatcher.Clear();

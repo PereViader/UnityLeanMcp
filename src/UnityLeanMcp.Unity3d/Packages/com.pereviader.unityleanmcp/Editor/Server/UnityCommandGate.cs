@@ -248,7 +248,7 @@ namespace UnityLeanMcp
         /// </summary>
         internal static bool TryWriteStaticHistory(string path, string content, string operationId)
         {
-            if (UnityLeanMcpStaticHistoryWriter.TryWrite(path, content, out var failure))
+            if (AtomicFileWriter.TryWrite(path, content, "history", out var failure))
             {
                 return true;
             }

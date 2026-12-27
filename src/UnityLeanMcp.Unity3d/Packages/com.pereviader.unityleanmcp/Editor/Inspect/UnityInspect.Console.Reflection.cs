@@ -125,13 +125,36 @@ namespace UnityLeanMcp
                     {
                         bool allCompiled = true;
 
-                        Action startAction = CompileVoidCall(startGettingEntries, ref allCompiled);
-                        Action endAction = CompileVoidCall(endGettingEntries, ref allCompiled);
-                        Func<int> getCountFunc = CompileIntCall(getCount, ref allCompiled);
-                        Func<int, object, bool> getEntryFunc = CompileGetEntryInternal(getEntryInternal, logEntryType, ref allCompiled);
-                        Func<int, int> getEntryCountFunc = CompileIntByIntCall(getEntryCount, ref allCompiled);
-                        GetCountsByTypeDelegate getCountsByTypeDel = CompileGetCountsByType(getCountsByType, ref allCompiled);
-                        Func<string> getFilteringTextFunc = CompileStringCall(getFilteringText, ref allCompiled);
+                        Action startAction = BindVoidCall(startGettingEntries, ref allCompiled);
+                        Action endAction = BindVoidCall(endGettingEntries, ref allCompiled);
+                        Func<int> getCountFunc = BindStaticDelegate<Func<int>>(
+                            getCount,
+                            () => () => Convert.ToInt32(getCount.Invoke(null, null), CultureInfo.InvariantCulture),
+                            ref allCompiled);
+                        Func<int, object, bool> getEntryFunc = BindGetEntryInternal(getEntryInternal, logEntryType, ref allCompiled);
+                        Func<int, int> getEntryCountFunc = BindStaticDelegate<Func<int, int>>(
+                            getEntryCount,
+                            () => row =>
+                            {
+                                object countObj = getEntryCount.Invoke(null, new object[] { row });
+                                return countObj != null ? Convert.ToInt32(countObj, CultureInfo.InvariantCulture) : 1;
+                            },
+                            ref allCompiled);
+                        GetCountsByTypeDelegate getCountsByTypeDel = BindStaticDelegate<GetCountsByTypeDelegate>(
+                            getCountsByType,
+                            () => (ref int errorCount, ref int warningCount, ref int logCount) =>
+                            {
+                                object[] args = new object[] { 0, 0, 0 };
+                                getCountsByType.Invoke(null, args);
+                                errorCount = Convert.ToInt32(args[0], CultureInfo.InvariantCulture);
+                                warningCount = Convert.ToInt32(args[1], CultureInfo.InvariantCulture);
+                                logCount = Convert.ToInt32(args[2], CultureInfo.InvariantCulture);
+                            },
+                            ref allCompiled);
+                        Func<string> getFilteringTextFunc = BindStaticDelegate<Func<string>>(
+                            getFilteringText,
+                            () => () => getFilteringText.Invoke(null, null) as string,
+                            ref allCompiled);
                         Func<object, string> readMessageFunc = CompileStringMemberReader(messageMember, logEntryType, ref allCompiled);
                         Func<object, string> readFileFunc = CompileStringMemberReader(fileMember, logEntryType, ref allCompiled);
                         Func<object, int> readLineFunc = CompileIntMemberReader(lineMember, logEntryType, ref allCompiled);
@@ -170,64 +193,59 @@ namespace UnityLeanMcp
             return api != null && api.IsValid && api.UsesCompiledDelegates;
         }
 
-        private static Action CompileVoidCall(MethodInfo method, ref bool allCompiled)
+        private static Action BindVoidCall(MethodInfo method, ref bool allCompiled)
         {
             if (method == null)
             {
                 return null;
             }
 
-            try
+            if (method.GetParameters().Length == 0)
             {
-                if (method.GetParameters().Length == 0)
+                if (method.ReturnType == typeof(void))
                 {
-                    MethodCallExpression call = Expression.Call(method);
-                    Expression body = method.ReturnType == typeof(void)
-                        ? (Expression)call
-                        : Expression.Block(call, Expression.Empty());
-                    return Expression.Lambda<Action>(body).Compile();
+                    var action = Delegate.CreateDelegate(typeof(Action), method, false) as Action;
+                    if (action != null)
+                    {
+                        return action;
+                    }
                 }
-            }
-            catch
-            {
+                else if (method.ReturnType == typeof(int))
+                {
+                    var func = Delegate.CreateDelegate(typeof(Func<int>), method, false) as Func<int>;
+                    if (func != null)
+                    {
+                        return () => func();
+                    }
+                }
             }
 
             allCompiled = false;
             return () => method.Invoke(null, null);
         }
 
-        private static Func<int> CompileIntCall(MethodInfo method, ref bool allCompiled)
+        private static TDelegate BindStaticDelegate<TDelegate>(
+            MethodInfo method,
+            Func<TDelegate> fallbackFactory,
+            ref bool allCompiled)
+            where TDelegate : Delegate
         {
             if (method == null)
             {
                 return null;
             }
 
-            try
+            var del = Delegate.CreateDelegate(typeof(TDelegate), method, false) as TDelegate;
+            if (del != null)
             {
-                if (method.GetParameters().Length == 0)
-                {
-                    MethodCallExpression call = Expression.Call(method);
-                    if (method.ReturnType == typeof(int))
-                    {
-                        return Expression.Lambda<Func<int>>(call).Compile();
-                    }
-
-                    if (IsConvertibleToInt(method.ReturnType))
-                    {
-                        return Expression.Lambda<Func<int>>(Expression.Convert(call, typeof(int))).Compile();
-                    }
-                }
-            }
-            catch
-            {
+                return del;
             }
 
             allCompiled = false;
-            return () => Convert.ToInt32(method.Invoke(null, null), CultureInfo.InvariantCulture);
+            return fallbackFactory();
         }
 
-        private static Func<int, object, bool> CompileGetEntryInternal(
+        private static Func<int, object, bool> BindGetEntryInternal(
             MethodInfo method,
             Type logEntryType,
             ref bool allCompiled)
@@ -237,35 +255,27 @@ namespace UnityLeanMcp
                 return null;
             }
 
-            try
+            if (!logEntryType.IsValueType)
             {
-                ParameterInfo[] parameters = method.GetParameters();
-                if (!logEntryType.IsValueType &&
-                    parameters.Length == 2 &&
-                    parameters[0].ParameterType == typeof(int) &&
-                    parameters[1].ParameterType == logEntryType)
+                try
                 {
-                    ParameterExpression rowParam = Expression.Parameter(typeof(int), "row");
-                    ParameterExpression entryParam = Expression.Parameter(typeof(object), "entry");
-                    MethodCallExpression call = Expression.Call(
-                        method,
-                        rowParam,
-                        Expression.Convert(entryParam, logEntryType));
+                    string binderName = method.ReturnType == typeof(bool)
+                        ? nameof(CreateBoolEntryInvoker)
+                        : (method.ReturnType == typeof(void) ? nameof(CreateVoidEntryInvoker) : null);
 
-                    if (method.ReturnType == typeof(bool))
+                    if (binderName != null)
                     {
-                        return Expression.Lambda<Func<int, object, bool>>(call, rowParam, entryParam).Compile();
-                    }
-
-                    if (method.ReturnType == typeof(void))
-                    {
-                        BlockExpression block = Expression.Block(call, Expression.Constant(true));
-                        return Expression.Lambda<Func<int, object, bool>>(block, rowParam, entryParam).Compile();
+                        MethodInfo binder = typeof(Inspect).GetMethod(binderName, BindingFlags.NonPublic | BindingFlags.Static);
+                        var invoker = binder.MakeGenericMethod(logEntryType).Invoke(null, new object[] { method }) as Func<int, object, bool>;
+                        if (invoker != null)
+                        {
+                            return invoker;
+                        }
                     }
                 }
-            }
-            catch
-            {
+                catch
+                {
+                }
             }
 
             allCompiled = false;
@@ -276,102 +286,16 @@ namespace UnityLeanMcp
             };
         }
 
-        private static Func<int, int> CompileIntByIntCall(MethodInfo method, ref bool allCompiled)
+        private static Func<int, object, bool> CreateBoolEntryInvoker<TEntry>(MethodInfo method) where TEntry : class
         {
-            if (method == null)
-            {
-                return null;
-            }
-
-            try
-            {
-                ParameterInfo[] parameters = method.GetParameters();
-                if (parameters.Length == 1 && parameters[0].ParameterType == typeof(int))
-                {
-                    ParameterExpression rowParam = Expression.Parameter(typeof(int), "row");
-                    MethodCallExpression call = Expression.Call(method, rowParam);
-                    if (method.ReturnType == typeof(int))
-                    {
-                        return Expression.Lambda<Func<int, int>>(call, rowParam).Compile();
-                    }
-
-                    if (IsConvertibleToInt(method.ReturnType))
-                    {
-                        return Expression.Lambda<Func<int, int>>(Expression.Convert(call, typeof(int)), rowParam).Compile();
-                    }
-                }
-            }
-            catch
-            {
-            }
-
-            allCompiled = false;
-            return row =>
-            {
-                object countObj = method.Invoke(null, new object[] { row });
-                return countObj != null ? Convert.ToInt32(countObj, CultureInfo.InvariantCulture) : 1;
-            };
+            var typed = Delegate.CreateDelegate(typeof(Func<int, TEntry, bool>), method, false) as Func<int, TEntry, bool>;
+            return typed == null ? null : (row, entry) => typed(row, (TEntry)entry);
         }
 
-        private static GetCountsByTypeDelegate CompileGetCountsByType(MethodInfo method, ref bool allCompiled)
+        private static Func<int, object, bool> CreateVoidEntryInvoker<TEntry>(MethodInfo method) where TEntry : class
         {
-            if (method == null)
-            {
-                return null;
-            }
-
-            try
-            {
-                ParameterInfo[] parameters = method.GetParameters();
-                Type intByRef = typeof(int).MakeByRefType();
-                if (parameters.Length == 3 &&
-                    parameters[0].ParameterType == intByRef &&
-                    parameters[1].ParameterType == intByRef &&
-                    parameters[2].ParameterType == intByRef &&
-                    method.ReturnType == typeof(void))
-                {
-                    ParameterExpression errParam = Expression.Parameter(intByRef, "errorCount");
-                    ParameterExpression warnParam = Expression.Parameter(intByRef, "warningCount");
-                    ParameterExpression logParam = Expression.Parameter(intByRef, "logCount");
-                    MethodCallExpression call = Expression.Call(method, errParam, warnParam, logParam);
-                    return Expression.Lambda<GetCountsByTypeDelegate>(call, errParam, warnParam, logParam).Compile();
-                }
-            }
-            catch
-            {
-            }
-
-            allCompiled = false;
-            return (ref int errorCount, ref int warningCount, ref int logCount) =>
-            {
-                object[] args = new object[] { 0, 0, 0 };
-                method.Invoke(null, args);
-                errorCount = Convert.ToInt32(args[0], CultureInfo.InvariantCulture);
-                warningCount = Convert.ToInt32(args[1], CultureInfo.InvariantCulture);
-                logCount = Convert.ToInt32(args[2], CultureInfo.InvariantCulture);
-            };
-        }
-
-        private static Func<string> CompileStringCall(MethodInfo method, ref bool allCompiled)
-        {
-            if (method == null)
-            {
-                return null;
-            }
-
-            try
-            {
-                if (method.GetParameters().Length == 0 && method.ReturnType == typeof(string))
-                {
-                    return Expression.Lambda<Func<string>>(Expression.Call(method)).Compile();
-                }
-            }
-            catch
-            {
-            }
-
-            allCompiled = false;
-            return () => method.Invoke(null, null) as string;
+            var typed = Delegate.CreateDelegate(typeof(Action<int, TEntry>), method, false) as Action<int, TEntry>;
+            return typed == null ? null : (row, entry) => { typed(row, (TEntry)entry); return true; };
         }
 
         private static Func<object, string> CompileStringMemberReader(

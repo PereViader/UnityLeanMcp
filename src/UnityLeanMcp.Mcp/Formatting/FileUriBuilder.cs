@@ -6,25 +6,8 @@ namespace UnityLeanMcp.Mcp;
 
 public static class FileUriBuilder
 {
-    public static bool IsPathRootedCrossPlatform(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return false;
-
-        if (Path.IsPathRooted(path))
-            return true;
-
-        if (path.StartsWith('/') || path.StartsWith('\\'))
-            return true;
-
-        if (path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':')
-        {
-            if (path.Length == 2 || path[2] == '/' || path[2] == '\\')
-                return true;
-        }
-
-        return false;
-    }
+    public static bool IsPathRootedCrossPlatform(string? path) =>
+        RealPathResolver.IsPathRootedCrossPlatform(path ?? string.Empty);
 
     public static bool IsEvalSynthetic(string? file) =>
         string.Equals(file, "eval", StringComparison.OrdinalIgnoreCase) ||

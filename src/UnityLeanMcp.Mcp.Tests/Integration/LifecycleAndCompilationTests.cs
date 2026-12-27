@@ -254,7 +254,7 @@ public class LifecycleAndCompilationTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
         {
-            await client.EvalAsync("await System.Threading.Tasks.Task.Delay(10000, cancellationToken); return 42;", cts.Token);
+            await client.EvalAsync("await System.Threading.Tasks.Task.Delay(10000, cancellationToken); return 42;", cancellationToken: cts.Token);
         });
 
         string? status = await WaitForEditorReadyAsync(pm, new UnitySocketTransport(), TimeSpan.FromSeconds(5));

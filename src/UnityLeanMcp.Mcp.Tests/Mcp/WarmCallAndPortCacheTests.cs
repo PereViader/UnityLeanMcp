@@ -36,7 +36,7 @@ public sealed class WarmCallAndPortCacheTests
     {
         using var ctx = WarmTestContext.Create();
 
-        var result = await ctx.Client.EvalAsync("return 42;", CancellationToken.None);
+        var result = await ctx.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
         Assert.True(result.Success, result.Message);
         Assert.Equal(0, ctx.ProcessManager.EnsureRunningCalls);
@@ -214,6 +214,46 @@ public sealed class WarmCallAndPortCacheTests
             try { await Task.WhenAll(wrongServer, rightServer); } catch { }
             TryDeleteDir(tempDir);
             TryDeleteDir(otherProjectDir);
+        }
+    }
+
+    [Fact]
+    public async Task IsSocketReadyAsync_WhenPortMissingOrStale_ShortCircuitsOrRetriesUpdatedPort()
+    {
+        string tempDir = CreateTempProjectDir();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int livePort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        Task server = RunEchoServerAsync(listener, tempDir, "PONG", cts.Token);
+
+        try
+        {
+            var pm = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance);
+
+            // Missing port file short-circuits cleanly without error.
+            Assert.False(await pm.IsSocketReadyAsync(2, cts.Token));
+
+            // Prime cache with an unused port, then point PortFile at the live server.
+            var unusedListener = new TcpListener(IPAddress.Loopback, 0);
+            unusedListener.Start();
+            int deadPort = ((IPEndPoint)unusedListener.LocalEndpoint).Port;
+            unusedListener.Stop();
+
+            File.WriteAllText(pm.PathResolver.PortFile, deadPort.ToString());
+            Assert.Equal(deadPort, pm.ReadPortFile());
+            File.WriteAllText(pm.PathResolver.PortFile, livePort.ToString());
+
+            Assert.True(await pm.IsSocketReadyAsync(2, cts.Token));
+            Assert.Equal(livePort, pm.ReadPortFile());
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+            try { await server; } catch { }
+            TryDeleteDir(tempDir);
         }
     }
 

@@ -90,21 +90,8 @@ namespace UnityLeanMcp
                 Component[] comps = null;
                 try { comps = activeGo.GetComponents<Component>(); } catch { }
 
-                var compNames = new List<string>();
-                if (comps != null)
-                {
-                    for (int i = 0; i < comps.Length; i++)
-                    {
-                        var c = comps[i];
-                        string cName = "Missing Script";
-                        if (c != null)
-                        {
-                            try { cName = c.GetType().Name; } catch { cName = "Unknown Component"; }
-                        }
-                        compNames.Add(cName);
-                    }
-                }
-                sb.AppendLine($"  Components ({compNames.Count}): [{string.Join(", ", compNames)}]");
+                int compCount = comps != null ? comps.Length : 0;
+                sb.AppendLine($"  Components ({compCount}): [{FormatComponentList(comps, string.Empty)}]");
             }
             else if (activeObj != null)
             {

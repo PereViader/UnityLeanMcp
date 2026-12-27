@@ -64,7 +64,7 @@ namespace UnityLeanMcp
             maxItems = Math.Max(1, maxItems);
 
             var sb = new StringBuilder();
-            var visited = new HashSet<object>(ReferenceIdentityComparer.Instance);
+            var visited = new HashSet<object>(ReferenceIdentityComparer<object>.Instance);
 
             InspectObjectCore(target, 0, maxDepth, maxItems, visited, sb);
 
@@ -391,35 +391,9 @@ namespace UnityLeanMcp
             int count = 0;
 
             // 1. Inspect serialized properties using SerializedObject
-            try
+            if (TryAppendSerializedProperties(comp, maxItems, sb, prefix, ref count, out bool truncated, seenProperties) && truncated)
             {
-                using (var so = new SerializedObject(comp))
-                {
-                    var sp = so.GetIterator();
-                    bool enterChildren = true;
-
-                    while (sp.NextVisible(enterChildren))
-                    {
-                        enterChildren = false;
-                        if (sp.name == "m_Script") continue;
-
-                        if (count >= maxItems)
-                        {
-                            sb.AppendLine($"{prefix}{ItemTruncationMarker}");
-                            return;
-                        }
-
-                        TrackSerializedPropertyAliases(seenProperties, sp);
-                        count++;
-
-                        string valStr = FormatSerializedPropertyWithAsset(sp, maxItems);
-                        sb.AppendLine($"{prefix}{sp.displayName} ({sp.name}): {valStr}");
-                    }
-                }
-            }
-            catch
-            {
-                // SerializedObject might fail on uninstantiated or unusual components; fallback to reflection
+                return;
             }
 
             // 2. Inspect remaining public instance fields via reflection
@@ -518,9 +492,25 @@ namespace UnityLeanMcp
             }
 
             int count = 0;
+            if (!TryAppendSerializedProperties(uo, maxItems, sb, "  ", ref count, out _))
+            {
+                sb.AppendLine($"  Value: {uo}");
+            }
+        }
+
+        private static bool TryAppendSerializedProperties(
+            UnityEngine.Object target,
+            int maxItems,
+            StringBuilder sb,
+            string prefix,
+            ref int count,
+            out bool truncated,
+            HashSet<string> seenProperties = null)
+        {
+            truncated = false;
             try
             {
-                using (var so = new SerializedObject(uo))
+                using (var so = new SerializedObject(target))
                 {
                     var sp = so.GetIterator();
                     bool enterChildren = true;
@@ -532,19 +522,28 @@ namespace UnityLeanMcp
 
                         if (count >= maxItems)
                         {
-                            sb.AppendLine($"  {ItemTruncationMarker}");
-                            return;
+                            sb.AppendLine($"{prefix}{ItemTruncationMarker}");
+                            truncated = true;
+                            return true;
+                        }
+
+                        if (seenProperties != null)
+                        {
+                            TrackSerializedPropertyAliases(seenProperties, sp);
                         }
 
                         count++;
                         string valStr = FormatSerializedPropertyWithAsset(sp, maxItems);
-                        sb.AppendLine($"  {sp.displayName} ({sp.name}): {valStr}");
+                        sb.AppendLine($"{prefix}{sp.displayName} ({sp.name}): {valStr}");
                     }
                 }
+
+                return true;
             }
             catch
             {
-                sb.AppendLine($"  Value: {uo}");
+                // SerializedObject might fail on uninstantiated or unusual objects.
+                return false;
             }
         }
 
