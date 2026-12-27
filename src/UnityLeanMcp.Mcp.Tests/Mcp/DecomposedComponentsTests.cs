@@ -765,9 +765,82 @@ public class DecomposedComponentsTests
         var resolver = new UnityPathResolver(projectRoot);
         var pm = new StubProcessManager(resolver);
         var options = new UnityClientOptions(PollIntervalMs: 123);
-        IUnityClient client = new UnityClient(pm, NullLogger<UnityClient>.Instance, options: options);
+        using var client = new UnityClient(pm, NullLogger<UnityClient>.Instance, options: options);
 
-        Assert.Equal(123, client.PollIntervalMs);
+        Assert.Equal(123, ((IUnityClient)client).PollIntervalMs);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnityClient_Dispose_DisposesOwnedOperationPollerAndIsIdempotent(bool useShortConstructor)
+    {
+        string projectRoot = Path.Combine(Path.GetTempPath(), "unity_client_dispose_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(projectRoot);
+        try
+        {
+            var resolver = new UnityPathResolver(projectRoot);
+            var pm = new StubProcessManager(resolver);
+            var client = useShortConstructor
+                ? new UnityClient(pm, NullLogger<UnityClient>.Instance)
+                : new UnityClient(pm, resolver, NullLogger<UnityClient>.Instance);
+
+            var ownedPoller = Assert.IsType<OperationPoller>(client.Poller);
+            string resultFilePath = Path.Combine(projectRoot, "result.json");
+            using (var waiter = ownedPoller.WatcherPool.CreateWaiter(resultFilePath))
+            {
+                Assert.True(waiter.IsWatching);
+                Assert.Equal(1, ownedPoller.WatcherPool.ActiveWatcherCount);
+
+                client.Dispose();
+                client.Dispose();
+            }
+
+            Assert.Equal(0, ownedPoller.WatcherPool.ActiveWatcherCount);
+            using var afterDisposeWaiter = ownedPoller.WatcherPool.CreateWaiter(resultFilePath);
+            Assert.False(afterDisposeWaiter.IsWatching);
+        }
+        finally
+        {
+            try { Directory.Delete(projectRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void UnityClient_Dispose_DoesNotDisposeInjectedOperationPoller()
+    {
+        string projectRoot = Path.Combine(Path.GetTempPath(), "unity_client_injected_" + Guid.NewGuid().ToString("N"));
+        var resolver = new UnityPathResolver(projectRoot);
+        var pm = new StubProcessManager(resolver);
+        var injectedPoller = new DisposableSpyOperationPoller();
+
+        var client = new UnityClient(
+            pm,
+            resolver,
+            NullLogger<UnityClient>.Instance,
+            operationPoller: injectedPoller);
+
+        Assert.Same(injectedPoller, client.Poller);
+
+        client.Dispose();
+        client.Dispose();
+
+        Assert.Equal(0, injectedPoller.DisposeCount);
+    }
+
+    private sealed class DisposableSpyOperationPoller : IOperationPoller, IDisposable
+    {
+        public int DisposeCount { get; private set; }
+
+        public Task<TResult> PollOperationUntilTerminalAsync<TResult>(
+            OperationPollingSpec<TResult> spec,
+            CancellationToken cancellationToken) where TResult : class, IOperationResult, new() =>
+            throw new NotSupportedException();
+
+        public Task CancelOperationAsync(string opId, string kind, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public void Dispose() => DisposeCount++;
     }
 
     [Fact]
