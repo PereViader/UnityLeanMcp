@@ -25,7 +25,7 @@ Read the guide or section affected by the task. Each guide keeps design decision
 
 ## Repository layout
 
-- `src/UnityLeanMcp.Mcp/` — .NET 10 MCP stdio host (`Program.cs` plus `Client/`, `Formatting/`, `Installer/`, `Process/`, `Protocol/`, `Tools/`).
+- `src/UnityLeanMcp.Mcp/` — .NET 10 MCP stdio host (`Program.cs` plus `Client/`, `Formatting/`, `Installer/`, `Process/`, `Protocol/`, `Tools/`, `Worktree/`).
 - `src/UnityLeanMcp.Unity3d/Packages/com.pereviader.unityleanmcp/Editor/` — Editor-only Unity package (`UnityLeanMcp.Editor.asmdef` plus `Compilation/`, `Eval/`, `Handlers/`, `Inspect/`, `Installer/`, `Protocol/`, `Server/`, `TestsAndCoverage/`).
 - `src/UnityLeanMcp.Mcp.Tests/` — xUnit test suite (`Mcp/`, `Editor/` linked against Editor sources with stubs, `Integration/`, `TestInfrastructure/`, `Fixtures/`).
 - `src/UnityLeanMcp.Unity3d/Assets/Tests/Editor/` — In-Editor NUnit tests and live integration fixtures (`DummyTest.cs`, `RefreshProbe.cs`).
