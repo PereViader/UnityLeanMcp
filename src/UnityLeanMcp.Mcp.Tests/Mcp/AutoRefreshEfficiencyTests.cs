@@ -16,7 +16,7 @@ public sealed class AutoRefreshEfficiencyTests
     {
         using var context = TestContext.Create();
 
-        var result = await context.Client.EvalAsync("return 42;", CancellationToken.None);
+        var result = await context.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.False(result.RefreshSkippedDueToPlayMode);
@@ -32,7 +32,7 @@ public sealed class AutoRefreshEfficiencyTests
         using var context = TestContext.Create();
         context.Transport.IsPlayMode = true;
 
-        var result = await context.Client.EvalAsync("return 42;", CancellationToken.None);
+        var result = await context.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.True(result.RefreshSkippedDueToPlayMode);
@@ -46,7 +46,7 @@ public sealed class AutoRefreshEfficiencyTests
         using var context = TestContext.Create();
         context.Transport.AvailabilityResponse = "BUSY playmode";
 
-        var result = await context.Client.EvalAsync("return 42;", CancellationToken.None);
+        var result = await context.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.False(result.RefreshSkippedDueToPlayMode);
@@ -85,7 +85,7 @@ public sealed class AutoRefreshEfficiencyTests
         using var context = TestContext.Create();
         context.Transport.PendingCompilationPolls = 1;
 
-        var result = await context.Client.EvalAsync("return 7;", CancellationToken.None);
+        var result = await context.Client.EvalAsync("return 7;", cancellationToken: CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.Contains(context.Transport.Commands, c => c.StartsWith("REFRESH ", StringComparison.Ordinal));
@@ -100,7 +100,7 @@ public sealed class AutoRefreshEfficiencyTests
         context.Transport.IsPlayMode = true;
         context.Transport.PendingEvalCompilingResponses = 1;
 
-        var result = await context.Client.EvalAsync("return 42;", CancellationToken.None);
+        var result = await context.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.False(result.RefreshSkippedDueToPlayMode);
@@ -120,7 +120,7 @@ public sealed class AutoRefreshEfficiencyTests
         context.Transport.PendingEvalCompilingResponses = 1;
         context.Transport.RefreshShouldFail = true;
 
-        var result = await context.Client.EvalAsync("return 42;", CancellationToken.None);
+        var result = await context.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
         Assert.False(result.Success);
         Assert.False(result.RefreshSkippedDueToPlayMode);

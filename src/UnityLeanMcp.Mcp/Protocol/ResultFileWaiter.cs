@@ -85,7 +85,7 @@ internal sealed class ResultFileWatcherPool : IDisposable
                 }
             }
 
-            var waiter = new ResultFileWaiter(watcher, fileName, ownsWatcher: false);
+            var waiter = new ResultFileWaiter(watcher, fileName);
             if (watcher.TrySubscribe(fileName, waiter))
             {
                 if (Volatile.Read(ref _disposed) != 0)
@@ -362,68 +362,18 @@ internal sealed class ResultFileWaiter : IDisposable
 {
     private readonly SharedDirectoryWatcher? _sharedWatcher;
     private readonly string _fileName;
-    private readonly bool _ownsWatcher;
     private readonly SemaphoreSlim? _signal;
     private int _disposed;
 
-    public ResultFileWaiter(string? resultFilePath)
-    {
-        if (string.IsNullOrWhiteSpace(resultFilePath))
-        {
-            _fileName = string.Empty;
-            return;
-        }
-
-        string? directory = Path.GetDirectoryName(resultFilePath);
-        string fileName = Path.GetFileName(resultFilePath);
-        if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(fileName))
-        {
-            _fileName = string.Empty;
-            return;
-        }
-
-        string normalizedDir;
-        try
-        {
-            normalizedDir = ResultFileWatcherPool.NormalizeDirectoryKey(directory);
-        }
-        catch
-        {
-            _fileName = string.Empty;
-            return;
-        }
-
-        var watcher = SharedDirectoryWatcher.TryCreate(normalizedDir, onFaulted: null);
-        if (watcher == null)
-        {
-            _fileName = string.Empty;
-            return;
-        }
-
-        _sharedWatcher = watcher;
-        _fileName = fileName;
-        _ownsWatcher = true;
-        _signal = new SemaphoreSlim(0, 1);
-
-        if (!watcher.TrySubscribe(fileName, this))
-        {
-            watcher.Dispose();
-            _sharedWatcher = null;
-            _signal.Dispose();
-            _signal = null;
-        }
-    }
-
-    internal ResultFileWaiter(SharedDirectoryWatcher? sharedWatcher, string fileName, bool ownsWatcher)
+    internal ResultFileWaiter(SharedDirectoryWatcher? sharedWatcher, string fileName)
     {
         _sharedWatcher = sharedWatcher;
         _fileName = fileName;
-        _ownsWatcher = ownsWatcher;
         _signal = sharedWatcher != null ? new SemaphoreSlim(0, 1) : null;
     }
 
     internal static ResultFileWaiter CreateFallback() =>
-        new(sharedWatcher: null, fileName: string.Empty, ownsWatcher: false);
+        new(sharedWatcher: null, fileName: string.Empty);
 
     public bool IsWatching =>
         Volatile.Read(ref _disposed) == 0 && _sharedWatcher != null && _sharedWatcher.IsActive;
@@ -500,10 +450,6 @@ internal sealed class ResultFileWaiter : IDisposable
         if (_sharedWatcher != null)
         {
             _sharedWatcher.Unsubscribe(_fileName, this);
-            if (_ownsWatcher)
-            {
-                _sharedWatcher.Dispose();
-            }
         }
 
         try { _signal?.Dispose(); } catch { }

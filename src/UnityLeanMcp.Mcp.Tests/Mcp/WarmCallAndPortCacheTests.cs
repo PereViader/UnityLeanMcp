@@ -36,7 +36,7 @@ public sealed class WarmCallAndPortCacheTests
     {
         using var ctx = WarmTestContext.Create();
 
-        var result = await ctx.Client.EvalAsync("return 42;", CancellationToken.None);
+        var result = await ctx.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
         Assert.True(result.Success, result.Message);
         Assert.Equal(0, ctx.ProcessManager.EnsureRunningCalls);

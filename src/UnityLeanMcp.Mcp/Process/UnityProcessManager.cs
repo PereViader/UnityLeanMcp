@@ -283,8 +283,6 @@ public partial class UnityProcessManager : IUnityProcessManager
         return true;
     }
 
-    public Task<bool> StopUnityAsync(CancellationToken cancellationToken) => StopUnityAsync(false, cancellationToken);
-
     private async Task WaitForUnityExitAsync(CancellationToken cancellationToken)
     {
         while (IsUnityRunning(out _))
