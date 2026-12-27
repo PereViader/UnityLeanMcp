@@ -1,5 +1,6 @@
 using System.Reflection;
 using UnityEditor;
+using UnityEditor.TestTools.TestRunner.Api;
 using UnityLeanMcp;
 
 namespace UnityLeanMcp.Mcp.Tests;
@@ -18,8 +19,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         UnityCommandGate.ForceReset();
         UnityCommandGate.RetryThrottleMs = 0;
         SessionState.EraseString("UnityLeanMcp_PendingResult");
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         CancelOperationHandler.CancelRouteHook = null;
         UnityCommandGate.WriteAtomicHook = null;
         UnityLeanMcpDispatcher.Clear();
@@ -241,8 +242,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         string runId = "coverage-prepare-" + failurePoint;
         string responsePath = UnityLeanMcpPaths.GetTestResultsFile(runId);
         UnityEngine.TestTools.Coverage.enabled = false;
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         UnityLeanMcpCompilationTracker.IsCompiling = false;
         UnityLeanMcpCompilationTracker.IsUpdating = false;
         UnityLeanMcpCompilationTracker.RefreshRequired = false;
@@ -626,12 +627,12 @@ public sealed class CommandGatePublicationTests : IDisposable
 
         // IsRunActive reports false until the framework's load initializer
         // rebuilds its nonserialized runner registry from its persisted jobs.
-        RunTestsHandler.Active = false;
+        TestRunnerApi.Active = false;
         UnityCommandGate.InitializeMainThread();
         Assert.Null(published);
         Assert.True(UnityCommandGate.IsOwnedBy("resuming-run", "test"));
 
-        RunTestsHandler.Active = true;
+        TestRunnerApi.Active = true;
         EditorApplication.Tick();
         Assert.Null(published);
         Assert.True(UnityCommandGate.IsOwnedBy("resuming-run", "test"));
@@ -656,12 +657,12 @@ public sealed class CommandGatePublicationTests : IDisposable
     {
         UnityCommandGate.WriteAtomicHook = (_, _, _) => throw new InvalidOperationException("Must not publish");
         UnityCommandGate.TryBegin("test", "run", "running", out _);
-        RunTestsHandler.ActiveStateKnown = false;
+        TestRunnerApi.ActiveStateKnown = false;
         UnityCommandGate.InitializeMainThread();
         Assert.True(UnityCommandGate.IsOwnedBy("run", "test"));
         string? published = null;
         UnityCommandGate.WriteAtomicHook = (_, json, _) => published = json;
-        RunTestsHandler.ActiveStateKnown = true;
+        TestRunnerApi.ActiveStateKnown = true;
         EditorApplication.Tick();
         Assert.Contains("Interrupted", published);
         Assert.Null(UnityCommandGate.ReadSnapshot());
@@ -672,12 +673,12 @@ public sealed class CommandGatePublicationTests : IDisposable
     [InlineData(false, false)]
     public void ExternalOrUnknownTestRunBlocksAdmission(bool known, bool active)
     {
-        RunTestsHandler.ActiveStateKnown = known;
-        RunTestsHandler.Active = active;
+        TestRunnerApi.ActiveStateKnown = known;
+        TestRunnerApi.Active = active;
         Assert.Equal(BeginGateResult.Busy, UnityCommandGate.TryBegin("eval", "next", "running", out var reason));
         Assert.Equal("test", reason);
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin("eval", "next", "running", out _));
     }
 
@@ -1369,7 +1370,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         File.WriteAllText(UnityLeanMcpPaths.TestRunningFile, UnityEngine.JsonUtility.ToJson(
             new UnityLeanMcp.UnityTestRunState { runId = runId, status = OperationStatus.Running, jobGuid = "job" }));
         RunTestsHandler.ClearCachedRunState();
-        RunTestsHandler.Active = true;
+        TestRunnerApi.Active = true;
         int writes = SessionState.SetStringCount;
 
         var result = await Task.Run(() => RunTestsHandler.CancelActiveTestRun(runId));
@@ -1812,6 +1813,78 @@ public sealed class CommandGatePublicationTests : IDisposable
     }
 
     [Theory]
+    [InlineData("OnError", 0)]
+    [InlineData("OnError", 1)]
+    [InlineData("OnRunCancelled", 0)]
+    [InlineData("OnRunCancelled", 1)]
+    [InlineData("OnRunInterrupted", 0)]
+    [InlineData("OnRunInterrupted", 1)]
+    [InlineData("OnInfrastructureFailure", 0)]
+    [InlineData("OnInfrastructureFailure", 1)]
+    public void MyTestCallbacks_ErrorCallbacksPreserveRestoredFailCountAcrossReload(string callbackKind, int postReloadFailures)
+    {
+        string runId = $"op-reload-failcount-{callbackKind}-{postReloadFailures}";
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
+        var state = new UnityLeanMcp.UnityTestRunState
+        {
+            runId = runId,
+            status = OperationStatus.Running,
+            totalTests = 6,
+            completedTests = 4,
+            passCount = 1,
+            failCount = 2,
+            skipCount = 1
+        };
+        Directory.CreateDirectory(Path.GetDirectoryName(UnityLeanMcpPaths.TestRunningFile)!);
+        File.WriteAllText(UnityLeanMcpPaths.TestRunningFile, UnityEngine.JsonUtility.ToJson(state));
+        RunTestsHandler.ClearCachedRunState();
+
+        // Simulate a recreated callback after domain reload: BindRun restores m_FailCount (2),
+        // while the in-memory m_FailedTests list starts empty.
+        var recovered = new MyTestCallbacks();
+        recovered.BindRun(runId);
+
+        for (int i = 0; i < postReloadFailures; i++)
+        {
+            recovered.TestFinished(new StubTestResultAdaptor
+            {
+                Name = $"PostReloadFail{i}",
+                FullName = $"Suite.PostReloadFail{i}",
+                TestStatus = UnityEditor.TestTools.TestRunner.Api.TestStatus.Failed,
+                Message = "assertion failed"
+            });
+        }
+
+        switch (callbackKind)
+        {
+            case "OnError":
+                recovered.OnError("Runner error after reload");
+                break;
+            case "OnRunCancelled":
+                recovered.OnRunCancelled("Cancelled after reload");
+                break;
+            case "OnRunInterrupted":
+                recovered.OnRunInterrupted("Interrupted after reload");
+                break;
+            case "OnInfrastructureFailure":
+                recovered.OnInfrastructureFailure("Infrastructure failure after reload");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(callbackKind), callbackKind, null);
+        }
+
+        string resultPath = UnityLeanMcpPaths.GetTestResultsFile(runId);
+        Assert.True(File.Exists(resultPath));
+        var published = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunResult>(File.ReadAllText(resultPath));
+        Assert.NotNull(published);
+        Assert.False(published!.success);
+        Assert.Equal(2 + postReloadFailures, published.failCount);
+        Assert.Equal(1, published.passCount);
+        Assert.Equal(1, published.skipCount);
+        Assert.Equal(postReloadFailures, published.failedTests.Count);
+    }
+
+    [Theory]
     [InlineData("baseline-preparing")]
     [InlineData("enabling")]
     public void CancelledOrFailedCoveragePreparation_TransitionsToRestoringAndReleasesOwnership(string cancelPhase)
@@ -1819,8 +1892,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         string runId = "coverage-cancel-" + cancelPhase;
         string resultPath = UnityLeanMcpPaths.GetTestResultsFile(runId);
         UnityEngine.TestTools.Coverage.enabled = false;
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         UnityEditor.EditorApplication.isCompiling = false;
         UnityEditor.EditorApplication.isUpdating = false;
         UnityLeanMcpCompilationTracker.IsCompiling = false;
@@ -1908,6 +1981,125 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Equal("available", result!.coverageStatus);
     }
 
+    [Fact]
+    public void BeginAttemptRestoration_WhenCaptureReturnsFalse_PreservesCaptureAttemptedAndPreventsRecapture()
+    {
+        const string runId = "coverage-capture-false-preserves-claim";
+        UnityEngine.TestTools.Coverage.enabled = false;
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        PrepareCoverageForRun(runId);
+        RunTestsHandler.MarkCoverageRunStarted(runId);
+        RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
+
+        // Simulate Coverage.enabled turning false right before restoration attempts capture.
+        UnityEngine.TestTools.Coverage.enabled = false;
+        var outcome = CoverageLifecycleManager.CompleteCoverageAttempt(runId);
+        Assert.Equal(CoverageCompletionState.Pending, outcome.State);
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        var root = document.RootElement;
+        Assert.Equal(CoverageAttemptPhase.Restoring, root.GetProperty("phase").GetString());
+        Assert.True(root.GetProperty("terminalResultClaimed").GetBoolean());
+        Assert.True(root.GetProperty("captureAttempted").GetBoolean());
+        Assert.Equal(CoverageCompletionOutcome.UnavailableStatus, root.GetProperty("captureStatus").GetString());
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+
+        // Re-enabling Coverage must not allow a second capture attempt.
+        UnityEngine.TestTools.Coverage.enabled = true;
+        Assert.False(CoverageLifecycleManager.CaptureCoverage(runId));
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+    }
+
+    [Fact]
+    public void BeginAttemptRestoration_WhenCaptureThrows_PreservesCaptureAttemptedAndPreventsRecapture()
+    {
+        const string runId = "coverage-capture-throw-preserves-claim";
+        UnityEngine.TestTools.Coverage.enabled = true;
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        PrepareCoverageForRun(runId);
+        RunTestsHandler.MarkCoverageRunStarted(runId);
+        RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
+
+        UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc =
+            () => throw new InvalidOperationException("Simulated identity failure during capture.");
+        try
+        {
+            var outcome = CoverageLifecycleManager.CompleteCoverageAttempt(runId);
+            Assert.Equal(CoverageCompletionState.Pending, outcome.State);
+        }
+        finally
+        {
+            UnityEditor.Compilation.CompilationPipeline.GetAssembliesFunc = null;
+        }
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        var root = document.RootElement;
+        Assert.Equal(CoverageAttemptPhase.Restoring, root.GetProperty("phase").GetString());
+        Assert.True(root.GetProperty("terminalResultClaimed").GetBoolean());
+        Assert.True(root.GetProperty("captureAttempted").GetBoolean());
+        Assert.Equal(CoverageCompletionOutcome.UnavailableStatus, root.GetProperty("captureStatus").GetString());
+        Assert.Contains("Simulated identity failure during capture.", root.GetProperty("captureMessage").GetString());
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+
+        // One-shot capture claim must remain set even after the exception.
+        Assert.False(CoverageLifecycleManager.CaptureCoverage(runId));
+        Assert.Empty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+    }
+
+    [Fact]
+    public void BeginAttemptRestoration_WhenTerminalResultNotYetClaimed_PersistsClaimBeforeCaptureAndCapturesCoverage()
+    {
+        const string runId = "coverage-persist-terminal-claim-before-capture";
+        UnityEngine.TestTools.Coverage.enabled = true;
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        PrepareCoverageForRun(runId);
+        RunTestsHandler.MarkCoverageRunStarted(runId);
+        RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
+
+        // Reset terminalResultClaimed in persisted SessionState while keeping testCompleted and runnerStarted true.
+        var json = System.Text.Json.Nodes.JsonNode.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!)!.AsObject();
+        json["terminalResultClaimed"] = false;
+        SessionState.SetString(CoverageLifecycleManager.CoverageAttemptKey, json.ToJsonString());
+
+        var outcome = CoverageLifecycleManager.CompleteCoverageAttempt(runId);
+        Assert.Equal(CoverageCompletionState.Pending, outcome.State);
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        var root = document.RootElement;
+        Assert.Equal(CoverageAttemptPhase.Restoring, root.GetProperty("phase").GetString());
+        Assert.True(root.GetProperty("terminalResultClaimed").GetBoolean());
+        Assert.True(root.GetProperty("captureAttempted").GetBoolean());
+        Assert.Equal(CoverageCompletionOutcome.AvailableStatus, root.GetProperty("captureStatus").GetString());
+        Assert.NotEmpty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+    }
+
+    [Fact]
+    public void BeginAttemptRestoration_WhenCaptureSucceeds_PersistsCaptureAttempted()
+    {
+        const string runId = "coverage-capture-success-persists-claim";
+        UnityEngine.TestTools.Coverage.enabled = true;
+        CoverageLifecycleManager.BeginCoverageAttempt(runId);
+        PrepareCoverageForRun(runId);
+        RunTestsHandler.MarkCoverageRunStarted(runId);
+        RunTestsHandler.MarkCoverageRunCompleted(runId, complete: true);
+
+        var outcome = CoverageLifecycleManager.CompleteCoverageAttempt(runId);
+        Assert.Equal(CoverageCompletionState.Pending, outcome.State);
+
+        using var document = System.Text.Json.JsonDocument.Parse(
+            SessionState.GetString(CoverageLifecycleManager.CoverageAttemptKey, "")!);
+        var root = document.RootElement;
+        Assert.Equal(CoverageAttemptPhase.Restoring, root.GetProperty("phase").GetString());
+        Assert.True(root.GetProperty("terminalResultClaimed").GetBoolean());
+        Assert.True(root.GetProperty("captureAttempted").GetBoolean());
+        Assert.Equal(CoverageCompletionOutcome.AvailableStatus, root.GetProperty("captureStatus").GetString());
+        Assert.NotEmpty(SessionState.GetString(CoverageLifecycleManager.CapturedCoverageKey, "")!);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1983,17 +2175,17 @@ public sealed class CommandGatePublicationTests : IDisposable
         UnityCommandGate.WriteAtomicHook = (_, json, _) => published = json;
         Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, "dropped-callback-run", OperationStatus.Running, out _));
 
-        RunTestsHandler.Active = false;
+        TestRunnerApi.Active = false;
         UnityCommandGate.InitializeMainThread();
         Assert.Null(published);
 
-        RunTestsHandler.Active = true;
+        TestRunnerApi.Active = true;
         EditorApplication.Tick();
         EditorApplication.Tick();
         Assert.Null(published);
         Assert.True(UnityCommandGate.IsOwnedBy("dropped-callback-run", OperationKinds.Test));
 
-        RunTestsHandler.Active = false;
+        TestRunnerApi.Active = false;
         EditorApplication.Tick();
         Assert.NotNull(published);
         Assert.Contains("Interrupted", published);
@@ -2281,8 +2473,8 @@ public sealed class CommandGatePublicationTests : IDisposable
     [Fact]
     public void RunTestsHandler_SynchronousEditModeCompletion_ClearsJobGuidAndDoesNotBlockNextRunCancellation()
     {
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         UnityLeanMcpCompilationTracker.IsCompiling = false;
         UnityLeanMcpCompilationTracker.IsUpdating = false;
         UnityLeanMcpCompilationTracker.RefreshRequired = false;
@@ -2319,7 +2511,7 @@ public sealed class CommandGatePublicationTests : IDisposable
 
         UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.OnExecuteWithGuid = _ =>
         {
-            RunTestsHandler.Active = true;
+            TestRunnerApi.Active = true;
             Assert.Equal(OperationCancelResult.Cancelling, RunTestsHandler.CancelActiveTestRun("async-run-2"));
             UnityLeanMcpDispatcher.Update();
             Assert.Empty(cancelledJobGuids);
@@ -2346,8 +2538,8 @@ public sealed class CommandGatePublicationTests : IDisposable
         UnityCommandGate.RetryThrottleMs = 100;
         SessionState.EraseString("UnityLeanMcp_PendingResult");
         SessionState.EraseString("UnityLeanMcp_RefreshDiagnostics");
-        RunTestsHandler.ActiveStateKnown = true;
-        RunTestsHandler.Active = false;
+        TestRunnerApi.ActiveStateKnown = true;
+        TestRunnerApi.Active = false;
         RunTestsHandler.s_CurrentTestJobGuid = null!;
         RunTestsHandler.ClearCachedRunState();
         UnityEditor.TestTools.TestRunner.Api.TestRunnerApi.OnExecute = null;

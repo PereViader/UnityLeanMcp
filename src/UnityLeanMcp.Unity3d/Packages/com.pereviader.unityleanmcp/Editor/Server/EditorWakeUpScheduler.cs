@@ -134,12 +134,8 @@ namespace UnityLeanMcp
                 return false;
             }
 
-            if (string.Equals(snapshot.Kind, OperationKinds.Test, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            if (string.Equals(snapshot.Kind, OperationKinds.Refresh, StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(snapshot.Kind, OperationKinds.Test, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(snapshot.Kind, OperationKinds.Refresh, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(snapshot.Kind, OperationKinds.Recompile, StringComparison.OrdinalIgnoreCase))
             {
                 return !UnityLeanMcpCompilationTracker.IsCompiling &&

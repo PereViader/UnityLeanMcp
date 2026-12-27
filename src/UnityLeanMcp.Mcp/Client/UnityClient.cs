@@ -10,7 +10,7 @@ using ModelContextProtocol;
 
 namespace UnityLeanMcp.Mcp;
 
-public class UnityClient : IUnityClient
+public class UnityClient : IUnityClient, IDisposable
 {
     private static readonly JsonSerializerOptions s_RunArgsJsonOptions = new()
     {
@@ -22,6 +22,10 @@ public class UnityClient : IUnityClient
     private readonly ILogger<UnityClient> _logger;
     private readonly IUnitySocketTransport _socketTransport;
     private readonly IOperationPoller _operationPoller;
+    private readonly bool _ownsOperationPoller;
+    private int _disposed;
+
+    internal IOperationPoller Poller => _operationPoller;
 
     public UnityClient(
         IUnityProcessManager processManager,
@@ -35,6 +39,7 @@ public class UnityClient : IUnityClient
         _pathResolver = pathResolver;
         _logger = logger;
         _socketTransport = socketTransport ?? new UnitySocketTransport(logger);
+        _ownsOperationPoller = operationPoller == null;
         _operationPoller = operationPoller ?? new OperationPoller(_processManager, _pathResolver, _socketTransport, logger);
         if (options != null)
         {
@@ -48,6 +53,25 @@ public class UnityClient : IUnityClient
         UnityClientOptions? options = null)
         : this(processManager, processManager.PathResolver, logger, options: options)
     {
+    }
+
+    public void Dispose()
+    {
+        Dispose(disposing: true);
+        GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        if (disposing && _ownsOperationPoller && _operationPoller is IDisposable disposablePoller)
+        {
+            disposablePoller.Dispose();
+        }
     }
 
     /// <summary>

@@ -115,44 +115,59 @@ namespace UnityLeanMcp
         internal static bool TryResolveExistingPath(string rawPath, string projectRoot, out string fullPath)
         {
             fullPath = string.Empty;
-            if (string.IsNullOrWhiteSpace(rawPath))
+            if (string.IsNullOrWhiteSpace(rawPath) || string.IsNullOrWhiteSpace(projectRoot))
                 return false;
 
             string trimmed = rawPath.Trim();
-            string normRoot = (projectRoot ?? "").Replace('\\', '/').TrimEnd('/');
             try
             {
+                string normRoot = Path.GetFullPath(projectRoot).Replace('\\', '/').TrimEnd('/');
                 if (IsPathRootedCrossPlatform(trimmed))
                 {
-                    fullPath = Path.GetFullPath(trimmed);
-                    string normFull = fullPath.Replace('\\', '/');
-                    if (normFull.Equals(normRoot, PathComparison) ||
-                        normFull.StartsWith(normRoot + "/", PathComparison))
+                    string candidate = Path.GetFullPath(trimmed);
+                    if (IsWithinProjectRoot(candidate, normRoot) &&
+                        (File.Exists(candidate) || Directory.Exists(candidate)))
                     {
-                        if (File.Exists(fullPath) || Directory.Exists(fullPath))
-                        {
-                            return true;
-                        }
+                        fullPath = candidate;
+                        return true;
                     }
 
-                    string relTrimmed = trimmed.TrimStart('/', '\\');
-                    string projectRelativePath = Path.GetFullPath(Path.Combine(projectRoot, relTrimmed));
-                    if (File.Exists(projectRelativePath) || Directory.Exists(projectRelativePath))
+                    if (trimmed[0] == '/' || trimmed[0] == '\\')
                     {
-                        fullPath = projectRelativePath;
-                        return true;
+                        string relTrimmed = trimmed.TrimStart('/', '\\');
+                        string projectRelativePath = Path.GetFullPath(Path.Combine(projectRoot, relTrimmed));
+                        if (IsWithinProjectRoot(projectRelativePath, normRoot) &&
+                            (File.Exists(projectRelativePath) || Directory.Exists(projectRelativePath)))
+                        {
+                            fullPath = projectRelativePath;
+                            return true;
+                        }
                     }
 
                     return false;
                 }
 
-                fullPath = Path.GetFullPath(Path.Combine(projectRoot, trimmed));
-                return File.Exists(fullPath) || Directory.Exists(fullPath);
+                string combined = Path.GetFullPath(Path.Combine(projectRoot, trimmed));
+                if (IsWithinProjectRoot(combined, normRoot) &&
+                    (File.Exists(combined) || Directory.Exists(combined)))
+                {
+                    fullPath = combined;
+                    return true;
+                }
+
+                return false;
             }
             catch
             {
                 return false;
             }
+        }
+
+        private static bool IsWithinProjectRoot(string fullPath, string normRoot)
+        {
+            string normFull = fullPath.Replace('\\', '/');
+            return normFull.Equals(normRoot, PathComparison) ||
+                   normFull.StartsWith(normRoot + "/", PathComparison);
         }
 
         internal static bool MatchesAnyFilter(string filePath, IReadOnlyList<string> filters)
