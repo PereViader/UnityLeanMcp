@@ -22,28 +22,6 @@ internal static class McpConfigurationWriter
         CommentHandling = JsonCommentHandling.Disallow
     };
 
-    public static string FindRepositoryRoot(string startPath)
-    {
-        var dir = new DirectoryInfo(startPath);
-        while (dir != null)
-        {
-            string gitDir = Path.Combine(dir.FullName, ".git");
-            if (Directory.Exists(gitDir) || File.Exists(gitDir))
-            {
-                return dir.FullName;
-            }
-            dir = dir.Parent;
-        }
-
-        string fullStart = Path.GetFullPath(startPath);
-        if (Directory.Exists(Path.Combine(fullStart, "Assets")))
-        {
-            return fullStart;
-        }
-
-        return Path.GetFullPath(Path.Combine(fullStart, ".."));
-    }
-
     public static void UpdateOrWriteMcpConfig(
         string configPath,
         string mcpDir,

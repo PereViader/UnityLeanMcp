@@ -14,32 +14,6 @@ public static class McpConfigurationPaths
     public const string DefaultServerKey = "unity-lean-mcp";
     public const string AntigravityPluginName = "unity-lean-mcp";
 
-    public static string? FindMcpDirectory(string? packagePath)
-    {
-        if (string.IsNullOrWhiteSpace(packagePath))
-        {
-            return null;
-        }
-
-        string fullPackagePath = Path.GetFullPath(packagePath);
-
-        // Check standard uppercase MCP~
-        string mcpDir = Path.Combine(fullPackagePath, "MCP~");
-        if (Directory.Exists(mcpDir))
-        {
-            return NormalizeDirectoryPath(mcpDir);
-        }
-
-        // Check lowercase mcp~ (case-sensitive Linux filesystem support)
-        string lowerMcpDir = Path.Combine(fullPackagePath, "mcp~");
-        if (Directory.Exists(lowerMcpDir))
-        {
-            return NormalizeDirectoryPath(lowerMcpDir);
-        }
-
-        return NormalizeDirectoryPath(mcpDir);
-    }
-
     public static string NormalizeDirectoryPath(string? path)
     {
         if (string.IsNullOrWhiteSpace(path))

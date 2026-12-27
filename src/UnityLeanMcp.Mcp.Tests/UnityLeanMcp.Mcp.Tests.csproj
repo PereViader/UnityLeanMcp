@@ -36,8 +36,6 @@
     <Compile Remove="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Protocol\RealPathResolver.cs" />
     <!-- Editor assembly attributes do not apply to the test assembly. -->
     <Compile Remove="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\AssemblyInfo.cs" />
-    <!-- Editor-host menu installer depends on MenuItem/DisplayDialog/PackageInfo.FindForAssembly. -->
-    <Compile Remove="..\UnityLeanMcp.Unity3d\Packages\com.pereviader.unityleanmcp\Editor\Installer\UnityLeanMcpInstaller.cs" />
   </ItemGroup>
 
 </Project>

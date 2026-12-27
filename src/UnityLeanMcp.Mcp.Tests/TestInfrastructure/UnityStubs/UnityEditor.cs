@@ -7,6 +7,11 @@ namespace UnityEditor
 
     public class InitializeOnLoadAttribute : System.Attribute { }
     public class InitializeOnLoadMethodAttribute : System.Attribute { }
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class MenuItem : System.Attribute
+    {
+        public MenuItem(string itemName) { }
+    }
     public static class AssemblyReloadEvents
     {
         public delegate void AssemblyReloadCallback();
@@ -25,6 +30,7 @@ namespace UnityEditor
             go.hideFlags = flags;
             return go;
         }
+        public static bool DisplayDialog(string title, string message, string ok) => true;
     }
     public static class EditorSettings
     {

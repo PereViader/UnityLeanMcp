@@ -57,7 +57,7 @@ public class InstallerTests
     }
 
     [Fact]
-    public void FindRepositoryRoot_WhenInsideNestedFolder_FindsGitDirectory()
+    public void UnityLeanMcpInstaller_FindRepositoryRoot_WhenInsideNestedFolder_FindsGitDirectory()
     {
         string tempBase = Path.Combine(Path.GetTempPath(), "test_git_root_" + Guid.NewGuid().ToString("N"));
         try
@@ -65,10 +65,10 @@ public class InstallerTests
             string gitDir = Path.Combine(tempBase, ".git");
             Directory.CreateDirectory(gitDir);
 
-            string assetsDir = Path.Combine(tempBase, "unity_project", "Assets");
-            Directory.CreateDirectory(assetsDir);
+            string projectRoot = Path.Combine(tempBase, "unity_project");
+            Directory.CreateDirectory(Path.Combine(projectRoot, "Assets"));
 
-            string detectedRoot = FindRepositoryRoot(assetsDir);
+            string detectedRoot = UnityLeanMcpInstaller.FindRepositoryRoot(projectRoot);
             Assert.Equal(Path.GetFullPath(tempBase), Path.GetFullPath(detectedRoot));
         }
         finally
@@ -78,7 +78,7 @@ public class InstallerTests
     }
 
     [Fact]
-    public void FindRepositoryRoot_WhenGitIsAFile_Worktree_FindsDirectory()
+    public void UnityLeanMcpInstaller_FindRepositoryRoot_WhenGitIsAFile_Worktree_FindsDirectory()
     {
         string tempBase = Path.Combine(Path.GetTempPath(), "test_git_worktree_" + Guid.NewGuid().ToString("N"));
         try
@@ -87,10 +87,10 @@ public class InstallerTests
             string gitFile = Path.Combine(tempBase, ".git");
             File.WriteAllText(gitFile, "gitdir: /path/to/main/repo/.git/worktrees/branch");
 
-            string assetsDir = Path.Combine(tempBase, "unity_project", "Assets");
-            Directory.CreateDirectory(assetsDir);
+            string projectRoot = Path.Combine(tempBase, "unity_project");
+            Directory.CreateDirectory(Path.Combine(projectRoot, "Assets"));
 
-            string detectedRoot = FindRepositoryRoot(assetsDir);
+            string detectedRoot = UnityLeanMcpInstaller.FindRepositoryRoot(projectRoot);
             Assert.Equal(Path.GetFullPath(tempBase), Path.GetFullPath(detectedRoot));
         }
         finally
@@ -100,17 +100,16 @@ public class InstallerTests
     }
 
     [Fact]
-    public void FindRepositoryRoot_WhenNoGitDirectory_FallsBackToParent()
+    public void UnityLeanMcpInstaller_FindRepositoryRoot_WhenNoGitDirectory_FallsBackToProjectRoot()
     {
         string tempBase = Path.Combine(Path.GetTempPath(), "test_no_git_" + Guid.NewGuid().ToString("N"));
         try
         {
-            string assetsDir = Path.Combine(tempBase, "unity_project", "Assets");
-            Directory.CreateDirectory(assetsDir);
+            string projectRoot = Path.Combine(tempBase, "unity_project");
+            Directory.CreateDirectory(Path.Combine(projectRoot, "Assets"));
 
-            string detectedRoot = FindRepositoryRoot(assetsDir);
-            string expectedParent = Path.GetFullPath(Path.Combine(assetsDir, ".."));
-            Assert.Equal(expectedParent, Path.GetFullPath(detectedRoot));
+            string detectedRoot = UnityLeanMcpInstaller.FindRepositoryRoot(projectRoot);
+            Assert.Equal(Path.GetFullPath(projectRoot), Path.GetFullPath(detectedRoot));
         }
         finally
         {
@@ -630,7 +629,7 @@ public class InstallerTests
     [Fact]
     public void TrackedMcpConfig_VsCode_UsesWorkspaceFolderVariableAndMcpDll()
     {
-        string repositoryRoot = FindRepositoryRoot(AppContext.BaseDirectory);
+        string repositoryRoot = McpTestClient.GetRepoRoot();
         string configPath = Path.Combine(repositoryRoot, ".vscode", "mcp.json");
 
         Assert.True(File.Exists(configPath), $"Expected tracked MCP config at {configPath}");
@@ -653,7 +652,7 @@ public class InstallerTests
     [Fact]
     public void TrackedMcpConfig_Claude_UsesClaudeProjectDirVariableAndMcpDll()
     {
-        string repositoryRoot = FindRepositoryRoot(AppContext.BaseDirectory);
+        string repositoryRoot = McpTestClient.GetRepoRoot();
         string configPath = Path.Combine(repositoryRoot, ".mcp.json");
 
         Assert.True(File.Exists(configPath), $"Expected tracked MCP config at {configPath}");
@@ -1495,36 +1494,15 @@ public class InstallerTests
     }
 
     [Fact]
-    public void FindMcpDirectory_WhenMcpUpperExists_ReturnsUpperMcp()
+    public void UnityLeanMcpInstaller_FindMcpDllPath_WhenMcpUpperExists_ReturnsUpperMcpDll()
     {
         string tempPackage = Path.Combine(Path.GetTempPath(), "test_pkg_" + Guid.NewGuid().ToString("N"));
         string mcpDir = Path.Combine(tempPackage, "MCP~");
         Directory.CreateDirectory(mcpDir);
         try
         {
-            string? resolved = McpConfigurationPaths.FindMcpDirectory(tempPackage);
-            Assert.Equal(mcpDir.Replace('\\', '/') + "/", resolved);
-        }
-        finally
-        {
-            if (Directory.Exists(tempPackage)) Directory.Delete(tempPackage, true);
-        }
-    }
-
-    [Fact]
-    public void FindMcpDirectory_WhenOnlyMcpLowerExists_ReturnsLowerMcp()
-    {
-        string tempPackage = Path.Combine(Path.GetTempPath(), "test_pkg_" + Guid.NewGuid().ToString("N"));
-        string mcpLowerDir = Path.Combine(tempPackage, "mcp~");
-        Directory.CreateDirectory(mcpLowerDir);
-        try
-        {
-            string? resolved = McpConfigurationPaths.FindMcpDirectory(tempPackage);
-            // On a case-insensitive filesystem the preferred uppercase candidate
-            // resolves to this same directory. Detect filesystem behavior, not OS name.
-            string candidate = Directory.Exists(Path.Combine(tempPackage, "MCP~"))
-                ? Path.Combine(tempPackage, "MCP~") : mcpLowerDir;
-            string expected = McpConfigurationPaths.NormalizeDirectoryPath(candidate);
+            string resolved = UnityLeanMcpInstaller.FindMcpDllPath(tempPackage);
+            string expected = Path.Combine(Path.GetFullPath(tempPackage), "MCP~", "UnityLeanMcp.Mcp.dll");
             Assert.Equal(expected, resolved);
         }
         finally
@@ -1534,19 +1512,35 @@ public class InstallerTests
     }
 
     [Fact]
-    public void FindMcpDirectory_WhenNeitherExists_ReturnsNormalizedDefaultMcp()
+    public void UnityLeanMcpInstaller_FindMcpDllPath_WhenOnlyMcpLowerExists_ReturnsLowerMcpDll()
     {
         string tempPackage = Path.Combine(Path.GetTempPath(), "test_pkg_" + Guid.NewGuid().ToString("N"));
-        string expected = Path.Combine(tempPackage, "MCP~").Replace('\\', '/') + "/";
-
-        string? resolved = McpConfigurationPaths.FindMcpDirectory(tempPackage);
-        Assert.Equal(expected, resolved);
+        string mcpLowerDir = Path.Combine(tempPackage, "mcp~");
+        Directory.CreateDirectory(mcpLowerDir);
+        try
+        {
+            string resolved = UnityLeanMcpInstaller.FindMcpDllPath(tempPackage);
+            // On a case-insensitive filesystem the preferred uppercase candidate
+            // resolves to this same directory. Detect filesystem behavior, not OS name.
+            string candidate = Directory.Exists(Path.Combine(tempPackage, "MCP~"))
+                ? Path.Combine(Path.GetFullPath(tempPackage), "MCP~")
+                : Path.Combine(Path.GetFullPath(tempPackage), "mcp~");
+            string expected = Path.Combine(candidate, "UnityLeanMcp.Mcp.dll");
+            Assert.Equal(expected, resolved);
+        }
+        finally
+        {
+            if (Directory.Exists(tempPackage)) Directory.Delete(tempPackage, true);
+        }
     }
 
     [Fact]
-    public void FindMcpDirectory_WhenNullOrEmpty_ReturnsNull()
+    public void UnityLeanMcpInstaller_FindMcpDllPath_WhenNeitherExists_ReturnsDefaultUpperMcpDll()
     {
-        Assert.Null(McpConfigurationPaths.FindMcpDirectory(null!));
-        Assert.Null(McpConfigurationPaths.FindMcpDirectory("   "));
+        string tempPackage = Path.Combine(Path.GetTempPath(), "test_pkg_" + Guid.NewGuid().ToString("N"));
+        string expected = Path.Combine(Path.GetFullPath(tempPackage), "MCP~", "UnityLeanMcp.Mcp.dll");
+
+        string resolved = UnityLeanMcpInstaller.FindMcpDllPath(tempPackage);
+        Assert.Equal(expected, resolved);
     }
 }
