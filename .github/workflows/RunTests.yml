@@ -85,27 +85,6 @@ jobs:
             -password "$UNITY_PASSWORD" \
             -projectPath "$GITHUB_WORKSPACE/src/UnityLeanMcp.Unity3d"
 
-      - name: Debug Container Environment
-        run: |
-          echo "=== unity-editor wrapper script ==="
-          cat $(which unity-editor) || true
-          echo "=== PATH ==="
-          echo $PATH
-          echo "=== HOME ==="
-          echo $HOME
-          echo "=== unity-editor.d files ==="
-          if [ -d /usr/bin/unity-editor.d ]; then
-            ls -la /usr/bin/unity-editor.d/
-            for f in /usr/bin/unity-editor.d/*.sh; do
-              if [ -r "$f" ]; then
-                echo "--- File: $f ---"
-                cat "$f"
-              fi
-            done
-          else
-            echo "Directory /usr/bin/unity-editor.d does not exist"
-          fi
-
       - name: Run tests
         env:
           USE_UNITY_EDITOR_WRAPPER: true
