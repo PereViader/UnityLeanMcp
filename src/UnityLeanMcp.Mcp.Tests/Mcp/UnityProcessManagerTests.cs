@@ -2447,7 +2447,8 @@ public class UnityProcessManagerTests
             Process? startedProcess,
             CancellationToken cancellationToken,
             long initialLogOffset = 0,
-            IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null)
+            IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null,
+            ActiveStartupOutput? startupOutput = null)
         {
             WaitedForExistingEditorSocket = true;
             return Task.CompletedTask;
@@ -2501,7 +2502,8 @@ public class UnityProcessManagerTests
             Process? startedProcess,
             CancellationToken cancellationToken,
             long initialLogOffset = 0,
-            IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null)
+            IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null,
+            ActiveStartupOutput? startupOutput = null)
         {
             _state.FirstReadinessEntered.TrySetResult(true);
             await _state.ReleaseReadiness.Task.WaitAsync(cancellationToken);
@@ -2550,7 +2552,7 @@ public class UnityProcessManagerTests
         public override Task<bool> IsSocketReadyAsync(int timeoutSeconds = 2, CancellationToken cancellationToken = default) =>
             Task.FromResult(Volatile.Read(ref _running));
 
-        internal override async Task WaitForSocketReadinessAsync(Process? startedProcess, CancellationToken cancellationToken, long initialLogOffset = 0, IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null)
+        internal override async Task WaitForSocketReadinessAsync(Process? startedProcess, CancellationToken cancellationToken, long initialLogOffset = 0, IProgress<ModelContextProtocol.ProgressNotificationValue>? progress = null, ActiveStartupOutput? startupOutput = null)
         {
             _firstReadinessEntered.TrySetResult(true);
             await _releaseReadiness.Task.WaitAsync(cancellationToken);
@@ -2801,6 +2803,8 @@ public class UnityProcessManagerTests
             FileIoRetryHelper.WriteTextAtomically(resolver.PidFile, "11111");
             FileIoRetryHelper.WriteTextAtomically(resolver.PidFile, "22222");
             Assert.Equal("22222", File.ReadAllText(resolver.PidFile));
+            byte[] writtenBytes = File.ReadAllBytes(resolver.PidFile);
+            Assert.False(writtenBytes.Length >= 3 && writtenBytes[0] == 0xEF && writtenBytes[1] == 0xBB && writtenBytes[2] == 0xBF);
 
             var dummyProc = StartDummyProcess();
             dummyPid = dummyProc.Id;
@@ -2960,6 +2964,7 @@ public class UnityProcessManagerTests
             {
                 ensureTask = manager.EnsureUnityRunningAsync(progress, cts.Token);
                 await lockContentionReported.Task.WaitAsync(cts.Token);
+                File.WriteAllText(resolver.PortFile, "45678");
                 socketReady = true;
             }
 

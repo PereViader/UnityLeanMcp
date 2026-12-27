@@ -134,38 +134,12 @@ public partial class UnityProcessManager : IUnityProcessManager
 
     public string? GetProjectEditorVersion() => _executableLocator.GetProjectEditorVersion();
 
-    public virtual async Task<bool> IsSocketReadyAsync(int timeoutSeconds = 2, CancellationToken cancellationToken = default)
-    {
-        int port = ReadPortFile();
-        if (await _socketTransport.IsSocketReadyAsync(port, PathResolver.ProjectRoot, timeoutSeconds, cancellationToken))
-        {
-            return true;
-        }
-
-        if (port <= 0 || port > 65535)
-        {
-            return false;
-        }
-
-        InvalidatePortCache(port);
-        int refreshedPort = ReadPortFile();
-        if (refreshedPort <= 0 || refreshedPort > 65535 || refreshedPort == port)
-        {
-            if (refreshedPort > 0)
-            {
-                InvalidatePortCache(refreshedPort);
-            }
-            return false;
-        }
-
-        if (await _socketTransport.IsSocketReadyAsync(refreshedPort, PathResolver.ProjectRoot, timeoutSeconds, cancellationToken))
-        {
-            return true;
-        }
-
-        InvalidatePortCache(refreshedPort);
-        return false;
-    }
+    public virtual Task<bool> IsSocketReadyAsync(int timeoutSeconds = 2, CancellationToken cancellationToken = default) =>
+        UnitySocketTransport.ExecuteWithCachedPortAsync(
+            this,
+            port => _socketTransport.IsSocketReadyAsync(port, PathResolver.ProjectRoot, timeoutSeconds, cancellationToken),
+            static ready => !ready,
+            defaultResult: false);
 
     public virtual Task<string?> ProbeSocketCommandAsync(string command, int timeoutSeconds = 2, CancellationToken cancellationToken = default) =>
         UnitySocketTransport.SendCommandWithCachedPortAsync(

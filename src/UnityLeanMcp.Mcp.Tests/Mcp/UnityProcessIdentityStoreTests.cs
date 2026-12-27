@@ -142,11 +142,12 @@ public sealed class UnityProcessIdentityStoreTests
             };
 
             bool matches = store.Matches(process, casedIdentity, projectRoot);
-            if (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ||
-                System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX))
-            {
-                Assert.True(matches);
-            }
+            bool expectMatch =
+                System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ||
+                (System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX) &&
+                 Directory.Exists(casedIdentity.ProjectRoot) &&
+                 File.Exists(casedIdentity.ExecutablePath));
+            Assert.Equal(expectMatch, matches);
         }
         finally
         {
@@ -221,6 +222,25 @@ public sealed class UnityProcessIdentityStoreTests
         {
             DeleteProjectRoot(projectRoot);
         }
+    }
+
+    [Fact]
+    public void IsAccessDenied_RecognizesUnauthorizedAndOsSpecificAccessDeniedErrors()
+    {
+        Assert.True(FileUnityProcessIdentityStore.IsAccessDenied(new UnauthorizedAccessException()));
+        Assert.False(FileUnityProcessIdentityStore.IsAccessDenied(new InvalidOperationException()));
+
+        int deniedCode = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ? 5 : 13;
+        Assert.True(FileUnityProcessIdentityStore.IsAccessDenied(new System.ComponentModel.Win32Exception(deniedCode)));
+        Assert.False(FileUnityProcessIdentityStore.IsAccessDenied(new System.ComponentModel.Win32Exception(299)));
+    }
+
+    [Fact]
+    public void TryGetProcessPath_ForCurrentProcess_ReturnsExecutablePath()
+    {
+        using Process process = Process.GetCurrentProcess();
+        string? processPath = FileUnityProcessIdentityStore.TryGetProcessPath(process);
+        Assert.False(string.IsNullOrWhiteSpace(processPath));
     }
 
     private static FileUnityProcessIdentityStore CreateStore(string projectRoot) =>

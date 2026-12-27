@@ -10,8 +10,6 @@ namespace UnityLeanMcp.Mcp.Installer;
 
 internal static class McpConfigurationWriter
 {
-    private static readonly UTF8Encoding s_Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
     private static readonly JsonSerializerOptions s_SerializerOptions = new()
     {
         WriteIndented = true,
@@ -111,14 +109,14 @@ internal static class McpConfigurationWriter
         }
 
         string resolvedMcpDir = mcpDir.Replace('\\', '/').TrimEnd('/') + "/";
-        if (McpConfigurationPaths.TryGetWorkspaceRelativeMcpPath(repositoryRoot, resolvedMcpDir, configPath, out string? relative) &&
+        if (McpConfigurationPaths.TryGetWorkspaceRelativePath(repositoryRoot, resolvedMcpDir, configPath, preserveTrailingSlash: true, out string? relative) &&
             relative != null)
         {
             resolvedMcpDir = relative;
         }
 
         string resolvedProjectRoot = McpConfigurationPaths.FormatProjectRootPath(projectRoot);
-        if (McpConfigurationPaths.TryGetWorkspaceRelativeProjectPath(repositoryRoot, resolvedProjectRoot, configPath, out string? relativeProject) &&
+        if (McpConfigurationPaths.TryGetWorkspaceRelativePath(repositoryRoot, resolvedProjectRoot, configPath, preserveTrailingSlash: false, out string? relativeProject) &&
             relativeProject != null)
         {
             resolvedProjectRoot = relativeProject;
@@ -144,41 +142,7 @@ internal static class McpConfigurationWriter
         }
 
         servers[effectiveServerKey] = serverEntry;
-        WriteAtomic(configPath, document.ToJsonString(s_SerializerOptions));
-    }
-
-    internal static void WriteAtomic(string path, string content)
-    {
-        string fullPath = Path.GetFullPath(path);
-        string? directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        string tempPath = Path.Combine(
-            directory ?? string.Empty,
-            $"{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
-
-        try
-        {
-            File.WriteAllText(tempPath, content, s_Utf8NoBom);
-            File.Move(tempPath, fullPath, overwrite: true);
-        }
-        catch
-        {
-            try
-            {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
-            }
-            catch
-            {
-            }
-            throw;
-        }
+        FileIoRetryHelper.WriteTextAtomically(configPath, document.ToJsonString(s_SerializerOptions));
     }
 
     public static void AppendCodexMcpConfig(string configPath, string mcpDir, string projectRoot)
@@ -206,14 +170,14 @@ internal static class McpConfigurationWriter
 
         if (!File.Exists(configPath))
         {
-            WriteAtomic(configPath, codexTomlSnippet);
+            FileIoRetryHelper.WriteTextAtomically(configPath, codexTomlSnippet);
             return;
         }
 
         string existing = File.ReadAllText(configPath, Encoding.UTF8);
         if (string.IsNullOrWhiteSpace(existing))
         {
-            WriteAtomic(configPath, codexTomlSnippet);
+            FileIoRetryHelper.WriteTextAtomically(configPath, codexTomlSnippet);
             return;
         }
 
@@ -251,7 +215,7 @@ internal static class McpConfigurationWriter
             string newText = sbReplace.ToString();
             if (newText != existing)
             {
-                WriteAtomic(configPath, newText);
+                FileIoRetryHelper.WriteTextAtomically(configPath, newText);
             }
             return;
         }
@@ -264,7 +228,7 @@ internal static class McpConfigurationWriter
         }
         sb.Append('\n');
         sb.Append(codexTomlSnippet);
-        WriteAtomic(configPath, sb.ToString());
+        FileIoRetryHelper.WriteTextAtomically(configPath, sb.ToString());
     }
 
     private static string EscapeTomlBasicString(string value)

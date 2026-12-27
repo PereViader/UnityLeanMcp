@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -134,15 +133,16 @@ public static class McpConfigurationPaths
             IsAntigravityConfigPath(normalized);
     }
 
-    public static bool TryGetWorkspaceRelativeMcpPath(
+    public static bool TryGetWorkspaceRelativePath(
         string? repositoryRoot,
-        string? mcpDirectory,
+        string? targetPath,
         string? configPath,
+        bool preserveTrailingSlash,
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? workspaceRelativePath)
     {
         workspaceRelativePath = null;
         if (string.IsNullOrWhiteSpace(repositoryRoot) ||
-            string.IsNullOrWhiteSpace(mcpDirectory) ||
+            string.IsNullOrWhiteSpace(targetPath) ||
             string.IsNullOrWhiteSpace(configPath))
         {
             return false;
@@ -153,57 +153,20 @@ public static class McpConfigurationPaths
             return false;
         }
 
-        if (!TryGetRepositoryRelativePath(repositoryRoot, mcpDirectory, out string? relativeMcpDir) || relativeMcpDir == null)
+        if (!TryGetRepositoryRelativePath(repositoryRoot, targetPath, out string? relativeTarget) || relativeTarget == null)
         {
             return false;
         }
 
-        string formattedRelative = relativeMcpDir.Trim('/');
-        if (string.IsNullOrEmpty(formattedRelative) || formattedRelative == ".")
-        {
-            workspaceRelativePath = variable;
-        }
-        else
-        {
-            workspaceRelativePath = $"{variable}/{formattedRelative}";
-        }
-
-        if (mcpDirectory.Replace('\\', '/').EndsWith("/", StringComparison.Ordinal))
-        {
-            workspaceRelativePath += "/";
-        }
-
-        return true;
-    }
-
-    public static bool TryGetWorkspaceRelativeProjectPath(
-        string? repositoryRoot,
-        string? projectRoot,
-        string? configPath,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? workspaceRelativePath)
-    {
-        workspaceRelativePath = null;
-        if (string.IsNullOrWhiteSpace(repositoryRoot) ||
-            string.IsNullOrWhiteSpace(projectRoot) ||
-            string.IsNullOrWhiteSpace(configPath))
-        {
-            return false;
-        }
-
-        if (!TryGetWorkspaceRootVariable(configPath, out string? variable) || variable == null)
-        {
-            return false;
-        }
-
-        if (!TryGetRepositoryRelativePath(repositoryRoot, projectRoot, out string? relativeProjectDir) || relativeProjectDir == null)
-        {
-            return false;
-        }
-
-        string formattedRelative = relativeProjectDir.Trim('/');
+        string formattedRelative = relativeTarget.Trim('/');
         workspaceRelativePath = string.IsNullOrEmpty(formattedRelative) || formattedRelative == "."
             ? variable
             : $"{variable}/{formattedRelative}";
+
+        if (preserveTrailingSlash && targetPath.Replace('\\', '/').EndsWith("/", StringComparison.Ordinal))
+        {
+            workspaceRelativePath += "/";
+        }
 
         return true;
     }
@@ -243,10 +206,10 @@ public static class McpConfigurationPaths
             string fullTargetPath = Path.GetFullPath(targetPath);
             string candidate = PathsEqual(fullRepositoryRoot, fullTargetPath)
                 ? "."
-                : MakeRelativePath(fullRepositoryRoot, fullTargetPath).Replace('\\', '/');
+                : MakeRelativePath(fullRepositoryRoot, fullTargetPath);
 
             if (string.IsNullOrWhiteSpace(candidate) ||
-                IsAbsolutePath(candidate) ||
+                RealPathResolver.IsPathRootedCrossPlatform(candidate) ||
                 candidate == ".." ||
                 candidate.StartsWith("../", StringComparison.Ordinal))
             {
@@ -273,55 +236,54 @@ public static class McpConfigurationPaths
             : StringComparison.Ordinal;
     }
 
-    private static bool IsAbsolutePath(string path)
-    {
-        return Path.IsPathRooted(path) ||
-            path.StartsWith("//", StringComparison.Ordinal) ||
-            path.StartsWith("\\\\", StringComparison.Ordinal) ||
-            (path.Length >= 3 && char.IsLetter(path[0]) && path[1] == ':' && (path[2] == '/' || path[2] == '\\'));
-    }
-
     internal static string MakeRelativePath(string fromPath, string toPath)
     {
         string fullFrom = Path.GetFullPath(fromPath);
         string fullTo = Path.GetFullPath(toPath);
-        StringComparison comparison = GetPathComparison();
+        string relative = Path.GetRelativePath(fullFrom, fullTo).Replace('\\', '/');
 
-        string fromRoot = Path.GetPathRoot(fullFrom) ?? string.Empty;
-        string toRoot = Path.GetPathRoot(fullTo) ?? string.Empty;
-        if (!string.Equals(
-                fromRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                toRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                comparison))
+        // .NET's Path.GetRelativePath uses OrdinalIgnoreCase on macOS, which can
+        // conflate distinct directories on case-sensitive APFS volumes.
+        if (OperatingSystem.IsMacOS() &&
+            !string.Equals(
+                RealPathResolver.TrimTrailingSeparators(Path.GetFullPath(Path.Combine(fullFrom, relative))),
+                RealPathResolver.TrimTrailingSeparators(fullTo),
+                StringComparison.Ordinal))
         {
-            return fullTo.Replace('\\', '/');
+            return MakeRelativePathOrdinal(fullFrom, fullTo);
         }
 
-        char[] separators = { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar };
-        string[] fromSegments = fullFrom.Substring(fromRoot.Length).Split(separators, StringSplitOptions.RemoveEmptyEntries);
-        string[] toSegments = fullTo.Substring(toRoot.Length).Split(separators, StringSplitOptions.RemoveEmptyEntries);
+        return relative;
+    }
 
-        int minLength = Math.Min(fromSegments.Length, toSegments.Length);
-        int commonCount = 0;
-        while (commonCount < minLength &&
-               string.Equals(fromSegments[commonCount], toSegments[commonCount], comparison))
+    private static string MakeRelativePathOrdinal(string fullFrom, string fullTo)
+    {
+        string trimmedFrom = RealPathResolver.TrimTrailingSeparators(fullFrom);
+        string trimmedTo = RealPathResolver.TrimTrailingSeparators(fullTo);
+        string[] fromSegments = trimmedFrom.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string[] toSegments = trimmedTo.Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+        int common = 0;
+        while (common < fromSegments.Length &&
+               common < toSegments.Length &&
+               string.Equals(fromSegments[common], toSegments[common], StringComparison.Ordinal))
         {
-            commonCount++;
+            common++;
         }
 
-        var relativeSegments = new List<string>();
-        for (int i = commonCount; i < fromSegments.Length; i++)
+        int parentCount = fromSegments.Length - common;
+        int childCount = toSegments.Length - common;
+        if (parentCount == 0 && childCount == 0)
         {
-            relativeSegments.Add("..");
+            return ".";
         }
 
-        for (int i = commonCount; i < toSegments.Length; i++)
+        var segments = new string[parentCount + childCount];
+        for (int i = 0; i < parentCount; i++)
         {
-            relativeSegments.Add(toSegments[i]);
+            segments[i] = "..";
         }
-
-        return relativeSegments.Count == 0
-            ? "."
-            : string.Join("/", relativeSegments);
+        Array.Copy(toSegments, common, segments, parentCount, childCount);
+        return string.Join("/", segments);
     }
 }
