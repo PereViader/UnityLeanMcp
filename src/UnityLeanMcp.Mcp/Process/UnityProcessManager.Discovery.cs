@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Extensions.Logging;
 
 namespace UnityLeanMcp.Mcp;
@@ -255,7 +257,7 @@ public partial class UnityProcessManager
         return true;
     }
 
-    private static bool TryReadLockFilePid(string lockFilePath, out int lockPid)
+    internal static bool TryReadLockFilePid(string lockFilePath, out int lockPid)
     {
         lockPid = 0;
         try
@@ -264,7 +266,18 @@ public partial class UnityProcessManager
             if (fileInfo.Length == 4)
             {
                 byte[] bytes = File.ReadAllBytes(lockFilePath);
-                lockPid = BitConverter.ToInt32(bytes, 0);
+                if (bytes.Length == 4)
+                {
+                    if (AreAllAsciiDigits(bytes))
+                    {
+                        string text = Encoding.ASCII.GetString(bytes);
+                        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out lockPid);
+                    }
+                    else
+                    {
+                        lockPid = BitConverter.ToInt32(bytes, 0);
+                    }
+                }
             }
             else if (fileInfo.Length > 0)
             {
@@ -278,6 +291,19 @@ public partial class UnityProcessManager
         }
 
         return lockPid > 0;
+    }
+
+    private static bool AreAllAsciiDigits(ReadOnlySpan<byte> bytes)
+    {
+        foreach (byte b in bytes)
+        {
+            if (b < (byte)'0' || b > (byte)'9')
+            {
+                return false;
+            }
+        }
+
+        return bytes.Length > 0;
     }
 
     private bool IsLockFilePidAlive(int lockPid, Func<bool> checkIsLocked)
@@ -302,7 +328,7 @@ public partial class UnityProcessManager
                 return CommandLineTargetsProject(commandLine, proc.Id);
             }
 
-            return checkIsLocked() || RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+            return checkIsLocked();
         }
         catch
         {
