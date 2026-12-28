@@ -75,67 +75,6 @@ public sealed class GitWorktreeClient
         return ParseWorktreeListPorcelain(result.StandardOutput);
     }
 
-    public async Task AddWorktreeAsync(
-        string repositoryDirectory,
-        string targetPath,
-        string? commitish,
-        string? newBranch,
-        bool forceNewBranch,
-        bool detach,
-        bool skipLfsSmudge,
-        CancellationToken cancellationToken = default)
-    {
-        var args = new List<string>();
-        Dictionary<string, string?>? envOverrides = null;
-
-        if (skipLfsSmudge)
-        {
-            args.Add("-c");
-            args.Add("filter.lfs.smudge=");
-            args.Add("-c");
-            args.Add("filter.lfs.process=");
-            args.Add("-c");
-            args.Add("filter.lfs.required=false");
-            envOverrides = new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                ["GIT_LFS_SKIP_SMUDGE"] = "1"
-            };
-        }
-
-        args.Add("worktree");
-        args.Add("add");
-
-        if (detach)
-        {
-            args.Add("--detach");
-        }
-        else if (!string.IsNullOrEmpty(newBranch))
-        {
-            args.Add(forceNewBranch ? "-B" : "-b");
-            args.Add(newBranch);
-        }
-
-        args.Add("--");
-        args.Add(targetPath);
-
-        if (!string.IsNullOrEmpty(commitish))
-        {
-            args.Add(commitish);
-        }
-
-        ExternalProcessResult result = await _processRunner.RunAsync(
-            "git",
-            args,
-            repositoryDirectory,
-            envOverrides,
-            cancellationToken).ConfigureAwait(false);
-
-        if (result.ExitCode != 0)
-        {
-            throw new InvalidOperationException($"git worktree add failed: {FormatGitError(result)}");
-        }
-    }
-
     public async Task<IReadOnlyList<string>> ListTrackedGitAttributesFilesAsync(
         string worktreeRoot,
         CancellationToken cancellationToken = default)

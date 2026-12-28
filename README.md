@@ -133,46 +133,35 @@ Recommended `.gitignore` entries:
 
 ## Using UnityLeanMcp with Git Worktrees
 
-Running parallel AI agents in separate git worktrees of the same Unity project is a first-class workflow. `UnityLeanMcp.Mcp.dll` provides a standalone `worktree` command (separate from and composable with `install`) that seeds `Library/` (including `Library/PackageCache/`) using filesystem **Copy-on-Write (CoW)** and hydrates **Git LFS** assets so each new worktree opens warm without a cold re-import or duplicate disk usage.
+Running parallel AI agents in separate git worktrees of the same Unity project is a first-class workflow. Let Git or your IDE/agent create the worktree, then run `UnityLeanMcp.Mcp.dll worktree hydrate` (separate from and composable with `install`) to seed `Library/` (including `Library/PackageCache/`) using filesystem **Copy-on-Write (CoW)** and hydrate **Git LFS** assets so the new worktree opens warm without a cold re-import or duplicate disk usage.
 
-### 1. Create and hydrate a new worktree (`worktree add`)
+### Hydrate a worktree (`worktree hydrate`)
 
-From an existing checkout:
-
-```bash
-# Unity project at the repository root
-dotnet Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll worktree add ../my-game-feature -b feature-branch
-dotnet ../my-game-feature/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll install --workspace ../my-game-feature
-
-# Unity project in a subdirectory (e.g. src/MyUnityProject)
-dotnet src/MyUnityProject/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll worktree add ../my-repo-feature -b feature-branch --project src/MyUnityProject
-dotnet ../my-repo-feature/src/MyUnityProject/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll install --workspace ../my-repo-feature --project ../my-repo-feature/src/MyUnityProject
-```
-
-### 2. Hydrate an already-created worktree (`worktree hydrate`)
-
-If a worktree was already created via `git worktree add` or by an IDE/agent worktree hook, run `worktree hydrate` from inside the new worktree (it auto-discovers an existing hydrated worktree in the same repo via `git worktree list`) or pass `--target` / `--source`:
+After creating a worktree via `git worktree add` or an IDE/agent worktree hook, run `worktree hydrate` from inside the new worktree (it auto-discovers an existing hydrated worktree in the same repo via `git worktree list`) or pass `--target` / `--source`:
 
 ```bash
-# Inside the new worktree (auto-discovers source worktree with Library/)
+# Unity project at the repository root (run from inside the new worktree)
 git worktree add ../my-game-feature -b feature-branch
 cd ../my-game-feature
-dotnet <path-to-MCP~>/UnityLeanMcp.Mcp.dll worktree hydrate [--project src/MyUnityProject] [--force] [--skip-lfs]
+dotnet <path-to-MCP~>/UnityLeanMcp.Mcp.dll worktree hydrate [--force] [--skip-lfs]
+dotnet Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll install --workspace .
 
-# Or from the source checkout targeting the new worktree
-dotnet <path-to-MCP~>/UnityLeanMcp.Mcp.dll worktree hydrate --target ../my-game-feature [--project src/MyUnityProject]
+# Unity project in a subdirectory (e.g. src/MyUnityProject), targeting from source checkout
+git worktree add ../my-repo-feature -b feature-branch
+dotnet src/MyUnityProject/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll worktree hydrate --target ../my-repo-feature --project src/MyUnityProject
+dotnet ../my-repo-feature/src/MyUnityProject/Packages/com.pereviader.unityleanmcp/MCP~/UnityLeanMcp.Mcp.dll install --workspace ../my-repo-feature --project ../my-repo-feature/src/MyUnityProject
 ```
 
 ### Installed via OpenUPM (`Library/PackageCache`)
 
-If `com.pereviader.unityleanmcp` is installed from OpenUPM rather than embedded under `Packages/`, its `MCP~` folder lives inside `Library/PackageCache/com.pereviader.unityleanmcp@<version>/MCP~/`. Run `worktree add` or `worktree hydrate` using your existing checkout's `Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll`, then run `install` using the newly seeded worktree's `Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll`.
+If `com.pereviader.unityleanmcp` is installed from OpenUPM rather than embedded under `Packages/`, its `MCP~` folder lives inside `Library/PackageCache/com.pereviader.unityleanmcp@<version>/MCP~/`. Run `worktree hydrate` using your existing checkout's `Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll`, then run `install` using the newly seeded worktree's `Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll`.
 
-### How `worktree` handles caches and Git LFS
+### How `worktree hydrate` handles caches and Git LFS
 
 - **Cross-platform CoW with safe fallback:** Uses `clonefile` on macOS (APFS), `FICLONE` reflinks on Linux (Btrfs/XFS/bcachefs), and `FSCTL_DUPLICATE_EXTENTS_TO_FILE` block cloning on Windows (ReFS/Dev Drive), falling back to a standard file copy on filesystems without CoW support. Mutable caches are never symlinked or hardlinked across worktrees.
 - **Volatile state excluded:** Excludes `EditorInstance.json`, `UnityLeanMcp/`, `Temp/`, `Logs/`, `ArtifactDB-lock`, `SourceAssetDB-lock`, `UnityLockfile`, and `*.lock`/`*.lck`/`*.db-lock`/`*.pid`/`*.sock`/`*.socket` files so the new worktree never collides with the source checkout's Editor.
 - **Transactional and lock-safe:** Stages into a temporary directory beside `Library/` and publishes atomically. `--force` replaces an existing target `Library/`, but hydration always refuses if the target worktree has a held Unity or MCP startup lockfile.
-- **Local-cache-first Git LFS:** Detects LFS via `.lfsconfig` or `.gitattributes`/`info/attributes` (`filter=lfs`). Reuses `.git/lfs/objects` (seeding missing OIDs when `--source` is from a different repository), runs `git lfs checkout` first, and only falls back to `git lfs pull` if uncached pointers remain. Pass `--skip-lfs` to bypass LFS hydration (and smudge during `worktree add`).
+- **Local-cache-first Git LFS:** Detects LFS via `.lfsconfig` or `.gitattributes`/`info/attributes` (`filter=lfs`). Reuses `.git/lfs/objects` (seeding missing OIDs when `--source` is from a different repository), runs `git lfs checkout` first, and only falls back to `git lfs pull` if uncached pointers remain. Pass `--skip-lfs` to bypass LFS hydration.
 
 Each worktree receives its own `--project <worktreeProjectRoot>` binding and its own Antigravity server key (`unity-lean-mcp_<hash>`) after running `install`, so Antigravity and other clients spawn an isolated MCP server and Unity Editor per worktree without cross-talk.
 

@@ -9,17 +9,6 @@ using UnityLeanMcp.Mcp.Installer;
 
 namespace UnityLeanMcp.Mcp.Worktree;
 
-public sealed record WorktreeAddOptions(
-    string TargetPath,
-    string? Commitish,
-    string? NewBranch,
-    bool ForceNewBranch,
-    bool Detach,
-    string? SourcePath,
-    string? ProjectPath,
-    bool SkipLfs,
-    string WorkingDirectory);
-
 public sealed record WorktreeHydrateOptions(
     string? TargetPath,
     string? SourcePath,
@@ -29,7 +18,6 @@ public sealed record WorktreeHydrateOptions(
     string WorkingDirectory);
 
 public sealed record WorktreeOperationResult(
-    string Action,
     string TargetWorktreeRoot,
     string TargetProjectRoot,
     string RelativeProjectPath,
@@ -54,113 +42,6 @@ public sealed class UnityWorktreeManager
         _gitClient = new GitWorktreeClient(runner);
         _libraryCloner = new UnityLibraryCloner(cloner);
         _lfsHydrator = new GitLfsHydrator(runner, _gitClient, cloner);
-    }
-
-    public async Task<WorktreeOperationResult> AddAsync(
-        WorktreeAddOptions options,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        if (string.IsNullOrWhiteSpace(options.TargetPath))
-        {
-            throw new ArgumentException("Target worktree path cannot be null or empty.", nameof(options));
-        }
-
-        string workingDirectory = Path.GetFullPath(options.WorkingDirectory);
-        string anchorDirectory = options.SourcePath != null
-            ? ResolvePathAgainstBase(options.SourcePath, workingDirectory)
-            : workingDirectory;
-
-        if (!Directory.Exists(anchorDirectory))
-        {
-            throw new DirectoryNotFoundException($"Source directory does not exist: '{anchorDirectory}'.");
-        }
-
-        string? anchorWorktreeRoot = await _gitClient.TryGetWorktreeRootAsync(anchorDirectory, cancellationToken).ConfigureAwait(false);
-        if (anchorWorktreeRoot == null)
-        {
-            throw new InvalidOperationException($"Directory '{anchorDirectory}' is not inside a git worktree.");
-        }
-
-        string relativeProjectPath = ResolveRelativeProjectPath(
-            anchorWorktreeRoot,
-            alternateWorktreeRoot: null,
-            options.ProjectPath,
-            workingDirectory,
-            anchorDirectory);
-
-        (string sourceWorktreeRoot, string sourceProjectRoot) = await ResolveAddSourceAsync(
-            anchorWorktreeRoot,
-            relativeProjectPath,
-            explicitSource: options.SourcePath != null,
-            cancellationToken).ConfigureAwait(false);
-
-        string targetPath = ResolvePathAgainstBase(options.TargetPath, workingDirectory);
-        string normalizedSourceRoot = RealPathResolver.Normalize(sourceWorktreeRoot);
-        string normalizedTargetPath = RealPathResolver.Normalize(targetPath);
-        if (RealPathResolver.PathsEqual(normalizedTargetPath, normalizedSourceRoot))
-        {
-            throw new InvalidOperationException($"Target worktree path matches the source worktree: '{sourceWorktreeRoot}'.");
-        }
-
-        if (File.Exists(targetPath))
-        {
-            throw new InvalidOperationException($"Target path already exists and is a file: '{targetPath}'.");
-        }
-
-        if (Directory.Exists(targetPath) && Directory.EnumerateFileSystemEntries(targetPath).Any())
-        {
-            throw new InvalidOperationException(
-                $"Target directory already exists and is not empty: '{targetPath}'. Run 'UnityLeanMcp.Mcp worktree hydrate \"{targetPath}\"' to hydrate an existing worktree.");
-        }
-
-        await _gitClient.AddWorktreeAsync(
-            anchorWorktreeRoot,
-            targetPath,
-            options.Commitish,
-            options.NewBranch,
-            options.ForceNewBranch,
-            options.Detach,
-            options.SkipLfs,
-            cancellationToken).ConfigureAwait(false);
-
-        string targetWorktreeRoot = await _gitClient.TryGetWorktreeRootAsync(targetPath, cancellationToken).ConfigureAwait(false)
-            ?? Path.GetFullPath(targetPath);
-        string targetProjectRoot = CombineProjectPath(targetWorktreeRoot, relativeProjectPath);
-
-        if (!IsUnityProjectRoot(targetProjectRoot))
-        {
-            throw new InvalidOperationException(
-                $"Git worktree was created at '{targetWorktreeRoot}', but '{targetProjectRoot}' is not a valid Unity project root (expected both 'Assets' and 'ProjectSettings').");
-        }
-
-        LibraryCloneResult libraryResult = _libraryCloner.CloneLibrary(
-            sourceProjectRoot,
-            targetProjectRoot,
-            force: false,
-            cancellationToken);
-
-        string? targetCommonDir = await _gitClient.TryGetGitCommonDirAsync(targetWorktreeRoot, cancellationToken).ConfigureAwait(false);
-        string? sourceCommonDir = await _gitClient.TryGetGitCommonDirAsync(sourceWorktreeRoot, cancellationToken).ConfigureAwait(false);
-
-        GitLfsHydrationResult lfsResult = await _lfsHydrator.HydrateAsync(
-            targetWorktreeRoot,
-            targetCommonDir,
-            sourceCommonDir,
-            options.SkipLfs,
-            cancellationToken).ConfigureAwait(false);
-
-        string? suggestedInstall = BuildSuggestedInstallCommand(targetWorktreeRoot, targetProjectRoot, relativeProjectPath);
-        return new WorktreeOperationResult(
-            Action: "add",
-            TargetWorktreeRoot: targetWorktreeRoot,
-            TargetProjectRoot: targetProjectRoot,
-            RelativeProjectPath: relativeProjectPath,
-            SourceWorktreeRoot: sourceWorktreeRoot,
-            SourceProjectRoot: sourceProjectRoot,
-            Library: libraryResult,
-            Lfs: lfsResult,
-            SuggestedInstallCommand: suggestedInstall);
     }
 
     public async Task<WorktreeOperationResult> HydrateAsync(
@@ -241,7 +122,6 @@ public sealed class UnityWorktreeManager
 
         string? suggestedInstall = BuildSuggestedInstallCommand(targetWorktreeRoot, targetProjectRoot, relativeProjectPath);
         return new WorktreeOperationResult(
-            Action: "hydrate",
             TargetWorktreeRoot: targetWorktreeRoot,
             TargetProjectRoot: targetProjectRoot,
             RelativeProjectPath: relativeProjectPath,
@@ -255,10 +135,7 @@ public sealed class UnityWorktreeManager
     public static string FormatSummary(WorktreeOperationResult result)
     {
         var sb = new StringBuilder();
-        string heading = string.Equals(result.Action, "add", StringComparison.OrdinalIgnoreCase)
-            ? "Created and hydrated Unity git worktree:"
-            : "Hydrated Unity git worktree:";
-        sb.AppendLine(heading);
+        sb.AppendLine("Hydrated Unity git worktree:");
         sb.AppendLine($"• Worktree: {result.TargetWorktreeRoot}");
         sb.AppendLine($"• Project:  {result.TargetProjectRoot}");
         sb.AppendLine($"• Source:   {result.SourceProjectRoot}");
@@ -302,59 +179,6 @@ public sealed class UnityWorktreeManager
         }
 
         return sb.ToString().TrimEnd();
-    }
-
-    private async Task<(string SourceWorktreeRoot, string SourceProjectRoot)> ResolveAddSourceAsync(
-        string anchorWorktreeRoot,
-        string relativeProjectPath,
-        bool explicitSource,
-        CancellationToken cancellationToken)
-    {
-        string anchorProject = CombineProjectPath(anchorWorktreeRoot, relativeProjectPath);
-        if (!IsUnityProjectRoot(anchorProject))
-        {
-            throw new InvalidOperationException(
-                $"Source directory '{anchorProject}' is not a valid Unity project root (expected both 'Assets' and 'ProjectSettings').");
-        }
-
-        string anchorLibrary = Path.Combine(anchorProject, "Library");
-        if (Directory.Exists(anchorLibrary))
-        {
-            return (anchorWorktreeRoot, anchorProject);
-        }
-
-        if (explicitSource)
-        {
-            throw new DirectoryNotFoundException(
-                $"Source Unity project does not contain a 'Library/' directory: '{anchorLibrary}'. Open the source project once in Unity or pass '--source <path>' pointing at a hydrated checkout.");
-        }
-
-        IReadOnlyList<GitWorktreeEntry> worktrees = await _gitClient.ListWorktreesAsync(anchorWorktreeRoot, cancellationToken).ConfigureAwait(false);
-        string normalizedAnchor = RealPathResolver.Normalize(anchorWorktreeRoot);
-        var checkedPaths = new List<string> { anchorProject };
-
-        foreach (GitWorktreeEntry entry in worktrees)
-        {
-            if (entry.IsBare || entry.IsPrunable || !Directory.Exists(entry.Path))
-            {
-                continue;
-            }
-
-            if (RealPathResolver.PathsEqual(RealPathResolver.Normalize(entry.Path), normalizedAnchor))
-            {
-                continue;
-            }
-
-            string candidateProject = CombineProjectPath(entry.Path, relativeProjectPath);
-            checkedPaths.Add(candidateProject);
-            if (IsUnityProjectRoot(candidateProject) && Directory.Exists(Path.Combine(candidateProject, "Library")))
-            {
-                return (entry.Path, candidateProject);
-            }
-        }
-
-        throw new DirectoryNotFoundException(
-            $"No existing worktree with a 'Library/' directory was found for '{relativeProjectPath}'. Checked: {string.Join(", ", checkedPaths)}. Pass '--source <path>' pointing at a hydrated checkout.");
     }
 
     private async Task<(string SourceWorktreeRoot, string SourceProjectRoot)> ResolveHydrateSourceAsync(

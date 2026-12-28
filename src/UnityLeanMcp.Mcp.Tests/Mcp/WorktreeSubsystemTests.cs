@@ -36,24 +36,24 @@ public sealed class WorktreeSubsystemTests : IDisposable
 
         var worktree = RunDotNetCli(_mcpDll, "worktree --help", _tempRoot);
         Assert.Equal(0, worktree.ExitCode);
-        Assert.Contains("add", worktree.Stdout);
         Assert.Contains("hydrate", worktree.Stdout);
-
-        var add = RunDotNetCli(_mcpDll, "worktree add --help", _tempRoot);
-        Assert.Equal(0, add.ExitCode);
-        Assert.Contains("--source", add.Stdout);
-        Assert.Contains("--project", add.Stdout);
-        Assert.Contains("--skip-lfs", add.Stdout);
+        Assert.DoesNotContain("add", worktree.Stdout);
 
         var hydrate = RunDotNetCli(_mcpDll, "worktree hydrate --help", _tempRoot);
         Assert.Equal(0, hydrate.ExitCode);
         Assert.Contains("--target", hydrate.Stdout);
+        Assert.Contains("--source", hydrate.Stdout);
+        Assert.Contains("--project", hydrate.Stdout);
         Assert.Contains("--force", hydrate.Stdout);
         Assert.Contains("--skip-lfs", hydrate.Stdout);
+
+        var removedAdd = RunDotNetCli(_mcpDll, "worktree add ../ignored", _tempRoot);
+        Assert.NotEqual(0, removedAdd.ExitCode);
+        Assert.Contains("Unknown worktree subcommand", removedAdd.Stderr);
     }
 
     [Fact]
-    public void WorktreeAdd_ComposedWithInstall_RootUnityProject_HydratesAndIsolatesConfigs()
+    public void WorktreeHydrate_ComposedWithInstall_RootUnityProject_HydratesAndIsolatesConfigs()
     {
         string mainRepo = CreateGitRepoWithUnityProject("root_repo", relativeProjectPath: null, includeLfsAttribute: false);
         WriteFile(Path.Combine(mainRepo, "Library", "ArtifactDB"), "warm-artifacts");
@@ -65,13 +65,15 @@ public sealed class WorktreeSubsystemTests : IDisposable
         WriteFile(Path.Combine(mainRepo, "Logs", "Editor.log"), "source-log");
 
         string newWorktree = Path.Combine(_tempRoot, "root_repo_feat");
-        var addResult = RunDotNetCli(
+        Assert.Equal(0, RunGit(mainRepo, "worktree", "add", "-b", "feat/root-compose", newWorktree).ExitCode);
+
+        var hydrateResult = RunDotNetCli(
             _mcpDll,
-            $"worktree add \"{newWorktree}\" -b feat/root-compose",
+            $"worktree hydrate \"{newWorktree}\"",
             mainRepo);
-        Assert.True(addResult.ExitCode == 0, $"STDOUT:\n{addResult.Stdout}\nSTDERR:\n{addResult.Stderr}");
-        Assert.Contains("Created and hydrated Unity git worktree:", addResult.Stdout);
-        Assert.Contains("not detected (skipped)", addResult.Stdout);
+        Assert.True(hydrateResult.ExitCode == 0, $"STDOUT:\n{hydrateResult.Stdout}\nSTDERR:\n{hydrateResult.Stderr}");
+        Assert.Contains("Hydrated Unity git worktree:", hydrateResult.Stdout);
+        Assert.Contains("not detected (skipped)", hydrateResult.Stdout);
 
         // Verify branch
         var branch = RunGit(newWorktree, "rev-parse", "--abbrev-ref", "HEAD");
@@ -103,7 +105,7 @@ public sealed class WorktreeSubsystemTests : IDisposable
     }
 
     [Fact]
-    public void WorktreeAdd_SubdirectoryProjectWithOpenUpmPackageCache_ComposedWithInstall()
+    public void WorktreeHydrate_SubdirectoryProjectWithOpenUpmPackageCache_ComposedWithInstall()
     {
         string mainRepo = CreateGitRepoWithUnityProject("sub_repo", relativeProjectPath: Path.Combine("src", "MyGame"), includeLfsAttribute: false);
         string srcProject = Path.Combine(mainRepo, "src", "MyGame");
@@ -111,14 +113,16 @@ public sealed class WorktreeSubsystemTests : IDisposable
         WriteFile(Path.Combine(srcProject, "Library", "PackageCache", "com.pereviader.unityleanmcp@1.0.0", "MCP~", "UnityLeanMcp.Mcp.dll"), "placeholder");
 
         string newWorktree = Path.Combine(_tempRoot, "sub_repo_feat");
-        var addResult = RunDotNetCli(
+        Assert.Equal(0, RunGit(mainRepo, "worktree", "add", "-b", "feat/sub", newWorktree).ExitCode);
+
+        var hydrateResult = RunDotNetCli(
             _mcpDll,
-            $"worktree add \"{newWorktree}\" -b feat/sub --project src/MyGame",
+            $"worktree hydrate \"{newWorktree}\" --project src/MyGame",
             mainRepo);
-        Assert.True(addResult.ExitCode == 0, $"STDOUT:\n{addResult.Stdout}\nSTDERR:\n{addResult.Stderr}");
-        Assert.Contains("install --workspace", addResult.Stdout);
-        Assert.Contains("--project", addResult.Stdout);
-        Assert.Contains("PackageCache", addResult.Stdout);
+        Assert.True(hydrateResult.ExitCode == 0, $"STDOUT:\n{hydrateResult.Stdout}\nSTDERR:\n{hydrateResult.Stderr}");
+        Assert.Contains("install --workspace", hydrateResult.Stdout);
+        Assert.Contains("--project", hydrateResult.Stdout);
+        Assert.Contains("PackageCache", hydrateResult.Stdout);
 
         string newProject = Path.Combine(newWorktree, "src", "MyGame");
         Assert.Equal("sub-artifacts", File.ReadAllText(Path.Combine(newProject, "Library", "ArtifactDB")));
@@ -177,27 +181,22 @@ public sealed class WorktreeSubsystemTests : IDisposable
     }
 
     [Fact]
-    public void WorktreeAdd_WhenSourceLacksLibrary_FailsBeforeCreatingWorktree()
+    public void WorktreeHydrate_WhenSourceLacksLibrary_FailsActionably()
     {
         string mainRepo = CreateGitRepoWithUnityProject("no_lib_repo", relativeProjectPath: null, includeLfsAttribute: false);
-        string newWorktree = Path.Combine(_tempRoot, "should_not_exist");
+        string newWorktree = Path.Combine(_tempRoot, "no_lib_wt");
+        Assert.Equal(0, RunGit(mainRepo, "worktree", "add", "-b", "feat/fail", newWorktree).ExitCode);
 
-        var result = RunDotNetCli(_mcpDll, $"worktree add \"{newWorktree}\" -b feat/fail", mainRepo);
+        var result = RunDotNetCli(_mcpDll, $"worktree hydrate \"{newWorktree}\" --source \"{mainRepo}\"", mainRepo);
         Assert.NotEqual(0, result.ExitCode);
         Assert.Contains("Library", result.Stderr);
-        Assert.False(Directory.Exists(newWorktree));
     }
 
     [Fact]
-    public void WorktreeCommands_LfsRepo_SkipLfsSucceedsAndMissingGitLfsReportsActionableError()
+    public void WorktreeHydrate_LfsRepo_SkipLfsSucceedsAndMissingGitLfsReportsActionableError()
     {
         string mainRepo = CreateGitRepoWithUnityProject("lfs_repo", relativeProjectPath: null, includeLfsAttribute: true);
         WriteFile(Path.Combine(mainRepo, "Library", "ArtifactDB"), "lfs-warm");
-
-        string addWorktree = Path.Combine(_tempRoot, "lfs_wt_add");
-        var addSkip = RunDotNetCli(_mcpDll, $"worktree add \"{addWorktree}\" -b feat/lfs-add --skip-lfs", mainRepo);
-        Assert.True(addSkip.ExitCode == 0, $"STDOUT:\n{addSkip.Stdout}\nSTDERR:\n{addSkip.Stderr}");
-        Assert.Contains("skipped (--skip-lfs)", addSkip.Stdout);
 
         string hydrateWorktree = Path.Combine(_tempRoot, "lfs_wt_hydrate");
         Assert.Equal(0, RunGit(mainRepo, "worktree", "add", "-b", "feat/lfs-hyd", hydrateWorktree).ExitCode);
