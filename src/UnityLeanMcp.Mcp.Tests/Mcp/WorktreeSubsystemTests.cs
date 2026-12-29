@@ -74,6 +74,11 @@ public sealed class WorktreeSubsystemTests : IDisposable
         Assert.True(hydrateResult.ExitCode == 0, $"STDOUT:\n{hydrateResult.Stdout}\nSTDERR:\n{hydrateResult.Stderr}");
         Assert.Contains("Hydrated Unity git worktree:", hydrateResult.Stdout);
         Assert.Contains("not detected (skipped)", hydrateResult.Stdout);
+        if (string.Equals(Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_EXPECT_COW"), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Contains("CoW (", hydrateResult.Stdout);
+            Assert.DoesNotContain("copied", hydrateResult.Stdout);
+        }
 
         // Verify branch
         var branch = RunGit(newWorktree, "rev-parse", "--abbrev-ref", "HEAD");
@@ -214,6 +219,98 @@ public sealed class WorktreeSubsystemTests : IDisposable
         }
     }
 
+    [Fact]
+    public void WorktreeHydrate_RealGitLfsRepo_HydratesFromLocalCacheCrossRepoAndRemotePull()
+    {
+        bool expectLfs = string.Equals(Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_EXPECT_LFS"), "true", StringComparison.OrdinalIgnoreCase);
+        if (RunGit(_tempRoot, "lfs", "version").ExitCode != 0)
+        {
+            if (expectLfs)
+            {
+                Assert.Fail("UNITY_LEAN_MCP_EXPECT_LFS=true, but 'git lfs version' failed.");
+            }
+            return;
+        }
+
+        var skipSmudgeEnv = new System.Collections.Generic.Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["GIT_LFS_SKIP_SMUDGE"] = "1"
+        };
+
+        string bareRepo = Path.Combine(_tempRoot, "lfs_remote.git");
+        Assert.Equal(0, RunGit(_tempRoot, "init", "--bare", "-b", "main", bareRepo).ExitCode);
+        string bareUri = new Uri(bareRepo).AbsoluteUri;
+
+        string mainClone = Path.Combine(_tempRoot, "lfs_main");
+        var cloneRes = RunGit(_tempRoot, "clone", bareUri, mainClone);
+        Assert.True(cloneRes.ExitCode == 0, $"git clone failed:\n{cloneRes.Stdout}\n{cloneRes.Stderr}");
+        Assert.Equal(0, RunGit(mainClone, "lfs", "install", "--local").ExitCode);
+
+        Directory.CreateDirectory(Path.Combine(mainClone, "Assets"));
+        Directory.CreateDirectory(Path.Combine(mainClone, "ProjectSettings"));
+        WriteFile(Path.Combine(mainClone, "ProjectSettings", "ProjectVersion.txt"), "m_EditorVersion: 6000.0.0f1\n");
+        WriteFile(Path.Combine(mainClone, ".gitignore"), "[Ll]ibrary/\n[Tt]emp/\n[Ll]ogs/\n");
+        WriteFile(Path.Combine(mainClone, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+
+        byte[] expectedBytes = new byte[64 * 1024];
+        new Random(20261229).NextBytes(expectedBytes);
+        string mainAsset = Path.Combine(mainClone, "Assets", "big.bin");
+        File.WriteAllBytes(mainAsset, expectedBytes);
+
+        Assert.Equal(0, RunGit(mainClone, "add", ".").ExitCode);
+        var commit = RunGit(
+            mainClone,
+            "-c", "user.name=Test",
+            "-c", "user.email=test@example.com",
+            "-c", "commit.gpgsign=false",
+            "commit", "-m", "Add LFS asset");
+        Assert.True(commit.ExitCode == 0, $"git commit failed:\n{commit.Stdout}\n{commit.Stderr}");
+
+        var push = RunGit(mainClone, "push", "origin", "HEAD:main");
+        Assert.True(push.ExitCode == 0, $"git push failed:\n{push.Stdout}\n{push.Stderr}");
+
+        WriteFile(Path.Combine(mainClone, "Library", "ArtifactDB"), "lfs-seed");
+
+        // Case 1: Local-cache git lfs checkout (pointer created via GIT_LFS_SKIP_SMUDGE=1)
+        string wtLocal = Path.Combine(_tempRoot, "lfs_wt_local");
+        var addLocal = RunGitWithEnv(mainClone, skipSmudgeEnv, "worktree", "add", "-b", "feat/lfs-local", wtLocal);
+        Assert.True(addLocal.ExitCode == 0, $"git worktree add failed:\n{addLocal.Stdout}\n{addLocal.Stderr}");
+        Assert.StartsWith("version https://git-lfs.github.com/spec/v1", File.ReadAllText(Path.Combine(wtLocal, "Assets", "big.bin")));
+
+        var hydLocal = RunDotNetCli(_mcpDll, $"worktree hydrate --target \"{wtLocal}\"", mainClone);
+        Assert.True(hydLocal.ExitCode == 0, $"STDOUT:\n{hydLocal.Stdout}\nSTDERR:\n{hydLocal.Stderr}");
+        Assert.Contains("from local cache (.git/lfs/objects)", hydLocal.Stdout);
+        Assert.DoesNotContain("pulled ", hydLocal.Stdout);
+        Assert.Equal(expectedBytes, File.ReadAllBytes(Path.Combine(wtLocal, "Assets", "big.bin")));
+
+        // Case 2: Cross-repo OID seeding (separate clone with skipped smudge & empty LFS object store)
+        string otherClone = Path.Combine(_tempRoot, "lfs_other");
+        var cloneOther = RunGitWithEnv(_tempRoot, skipSmudgeEnv, "clone", bareUri, otherClone);
+        Assert.True(cloneOther.ExitCode == 0, $"git clone other failed:\n{cloneOther.Stdout}\n{cloneOther.Stderr}");
+        Assert.Equal(0, RunGit(otherClone, "lfs", "install", "--local").ExitCode);
+        Assert.StartsWith("version https://git-lfs.github.com/spec/v1", File.ReadAllText(Path.Combine(otherClone, "Assets", "big.bin")));
+
+        var hydCross = RunDotNetCli(_mcpDll, $"worktree hydrate --target \"{otherClone}\" --source \"{mainClone}\"", _tempRoot);
+        Assert.True(hydCross.ExitCode == 0, $"STDOUT:\n{hydCross.Stdout}\nSTDERR:\n{hydCross.Stderr}");
+        Assert.Contains("seeded 1 object(s) from source cache", hydCross.Stdout);
+        Assert.Contains("from local cache (.git/lfs/objects)", hydCross.Stdout);
+        Assert.Equal(expectedBytes, File.ReadAllBytes(Path.Combine(otherClone, "Assets", "big.bin")));
+
+        // Case 3: Remote git lfs pull fallback (shared local LFS object cache cleared)
+        string wtPull = Path.Combine(_tempRoot, "lfs_wt_pull");
+        var addPull = RunGitWithEnv(mainClone, skipSmudgeEnv, "worktree", "add", "-b", "feat/lfs-pull", wtPull);
+        Assert.True(addPull.ExitCode == 0, $"git worktree add pull failed:\n{addPull.Stdout}\n{addPull.Stderr}");
+        Assert.StartsWith("version https://git-lfs.github.com/spec/v1", File.ReadAllText(Path.Combine(wtPull, "Assets", "big.bin")));
+
+        string mainLfsObjects = Path.Combine(mainClone, ".git", "lfs", "objects");
+        UnityLibraryCloner.DeleteDirectoryRobust(mainLfsObjects);
+
+        var hydPull = RunDotNetCli(_mcpDll, $"worktree hydrate --target \"{wtPull}\"", mainClone);
+        Assert.True(hydPull.ExitCode == 0, $"STDOUT:\n{hydPull.Stdout}\nSTDERR:\n{hydPull.Stderr}");
+        Assert.Contains("pulled 1 uncached file(s) from remote", hydPull.Stdout);
+        Assert.Equal(expectedBytes, File.ReadAllBytes(Path.Combine(wtPull, "Assets", "big.bin")));
+    }
+
     private string CreateGitRepoWithUnityProject(string name, string? relativeProjectPath, bool includeLfsAttribute)
     {
         string repoDir = Path.Combine(_tempRoot, name);
@@ -247,6 +344,14 @@ public sealed class WorktreeSubsystemTests : IDisposable
 
     private static (int ExitCode, string Stdout, string Stderr) RunGit(string workingDirectory, params string[] args)
     {
+        return RunGitWithEnv(workingDirectory, environmentOverrides: null, args);
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) RunGitWithEnv(
+        string workingDirectory,
+        System.Collections.Generic.IReadOnlyDictionary<string, string?>? environmentOverrides,
+        params string[] args)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = "git",
@@ -259,6 +364,20 @@ public sealed class WorktreeSubsystemTests : IDisposable
         foreach (string arg in args)
         {
             psi.ArgumentList.Add(arg);
+        }
+        if (environmentOverrides != null)
+        {
+            foreach (var kvp in environmentOverrides)
+            {
+                if (kvp.Value == null)
+                {
+                    psi.Environment.Remove(kvp.Key);
+                }
+                else
+                {
+                    psi.Environment[kvp.Key] = kvp.Value;
+                }
+            }
         }
 
         using var process = Process.Start(psi)!;

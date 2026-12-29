@@ -89,7 +89,14 @@ public sealed class WorktreeUnitTests : IDisposable
             var expectedTime = new DateTime(2025, 6, 15, 10, 20, 30, DateTimeKind.Utc);
             File.SetLastWriteTimeUtc(src, expectedTime);
 
-            cloner.CloneFile(src, dst);
+            FileCloneOutcome outcome = cloner.CloneFile(src, dst);
+
+            if (string.Equals(Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_EXPECT_COW"), "true", StringComparison.OrdinalIgnoreCase))
+            {
+                Assert.True(
+                    outcome.Method == FileCloneMethod.CopyOnWrite,
+                    $"Expected native CoW cloning for size={size}, got {outcome.Method} ({outcome.Mechanism}).");
+            }
 
             Assert.True(File.Exists(dst));
             Assert.Equal(data, File.ReadAllBytes(dst));
@@ -269,6 +276,11 @@ public sealed class WorktreeUnitTests : IDisposable
 
         Assert.True(result.SourceEditorAppearedRunning);
         Assert.Equal(6, result.ClonedWithCowCount + result.CopiedFallbackCount);
+        if (string.Equals(Environment.GetEnvironmentVariable("UNITY_LEAN_MCP_EXPECT_COW"), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Equal(6, result.ClonedWithCowCount);
+            Assert.Equal(0, result.CopiedFallbackCount);
+        }
         Assert.True(result.ExcludedCount >= 13);
 
         Assert.True(File.Exists(Path.Combine(targetProject, "Library", "ArtifactDB")));
