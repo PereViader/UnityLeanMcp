@@ -3033,6 +3033,7 @@ public class UnityProcessManagerTests
                 executableLocator: new FixedExecutableLocator())
             {
                 ProcessProvider = () => Array.Empty<Process>(),
+                ProcessStarter = _ => throw new InvalidOperationException("Should not spawn Unity after peer socket becomes ready."),
                 StartupLockOpener = path =>
                 {
                     if (Interlocked.Increment(ref attempts) == 1)
@@ -3040,6 +3041,7 @@ public class UnityProcessManagerTests
                         throw new IOException("Simulated lock contention", contentionHResult);
                     }
 
+                    File.WriteAllText(resolver.PortFile, "12345");
                     Volatile.Write(ref socketReady, true);
                     return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 }
