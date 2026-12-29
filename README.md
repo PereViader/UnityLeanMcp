@@ -156,6 +156,49 @@ dotnet ../my-repo-feature/src/MyUnityProject/Packages/com.pereviader.unityleanmc
 
 If `com.pereviader.unityleanmcp` is installed from OpenUPM rather than embedded under `Packages/`, its `MCP~` folder lives inside `Library/PackageCache/com.pereviader.unityleanmcp@<version>/MCP~/`. Run `worktree hydrate` using your existing checkout's `Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll`, then run `install` using the newly seeded worktree's `Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll`.
 
+Because a newly created worktree does not have `Library/PackageCache/` yet, an IDE/agent post-create hook running inside the new worktree can locate the hydrated source worktree via `git worktree list --porcelain` and bootstrap in one step:
+
+**Bash (macOS / Linux):**
+```bash
+set -euo pipefail
+PROJECT_REL="." # Or subdirectory relative to repo root, e.g. "src/MyUnityProject"
+TARGET_WT="$(git rev-parse --show-toplevel)"
+
+SOURCE_DLL="$(
+  git worktree list --porcelain | awk '/^worktree /{print substr($0,10)}' | while IFS= read -r wt; do
+    [ "$wt" = "$TARGET_WT" ] && continue
+    for dll in "$wt/$PROJECT_REL"/Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll; do
+      if [ -f "$dll" ]; then printf '%s\n' "$dll"; exit 0; fi
+    done
+  done
+)"
+[ -n "$SOURCE_DLL" ] || { echo "No hydrated source worktree with UnityLeanMcp found." >&2; exit 1; }
+
+dotnet "$SOURCE_DLL" worktree hydrate "$TARGET_WT" --project "$PROJECT_REL"
+TARGET_DLL="$(printf '%s\n' "$TARGET_WT/$PROJECT_REL"/Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll | head -n 1)"
+dotnet "$TARGET_DLL" install --workspace "$TARGET_WT" --project "$TARGET_WT/$PROJECT_REL"
+```
+
+**PowerShell (Windows):**
+```powershell
+$ErrorActionPreference = "Stop"
+$ProjectRel = "." # Or subdirectory relative to repo root, e.g. "src/MyUnityProject"
+$TargetWt = [IO.Path]::GetFullPath((git rev-parse --show-toplevel).Trim())
+
+$SourceDll = git worktree list --porcelain |
+  Where-Object { $_ -like "worktree *" } |
+  ForEach-Object { [IO.Path]::GetFullPath($_.Substring(9)) } |
+  Where-Object { $_ -ne $TargetWt } |
+  ForEach-Object { Get-Item (Join-Path $_ "$ProjectRel/Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll") -ErrorAction SilentlyContinue } |
+  Select-Object -First 1 -ExpandProperty FullName
+if (-not $SourceDll) { throw "No hydrated source worktree with UnityLeanMcp found." }
+
+dotnet $SourceDll worktree hydrate $TargetWt --project $ProjectRel
+$TargetProject = [IO.Path]::GetFullPath((Join-Path $TargetWt $ProjectRel))
+$TargetDll = (Get-Item (Join-Path $TargetProject "Library/PackageCache/com.pereviader.unityleanmcp@*/MCP~/UnityLeanMcp.Mcp.dll") | Select-Object -First 1).FullName
+dotnet $TargetDll install --workspace $TargetWt --project $TargetProject
+```
+
 ### How `worktree hydrate` handles caches and Git LFS
 
 - **Cross-platform CoW with safe fallback:** Uses `clonefile` on macOS (APFS), `FICLONE` reflinks on Linux (Btrfs/XFS/bcachefs), and `FSCTL_DUPLICATE_EXTENTS_TO_FILE` block cloning on Windows (ReFS/Dev Drive), falling back to a standard file copy on filesystems without CoW support. Mutable caches are never symlinked or hardlinked across worktrees.
