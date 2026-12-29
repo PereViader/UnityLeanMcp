@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using UnityLeanMcp.Mcp;
 using UnityLeanMcp.Mcp.Installer;
+using UnityLeanMcp.Mcp.Worktree;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 Console.InputEncoding = System.Text.Encoding.UTF8;
@@ -14,6 +15,11 @@ Console.InputEncoding = System.Text.Encoding.UTF8;
 if (args.Length > 0 && string.Equals(args[0], "install", StringComparison.OrdinalIgnoreCase))
 {
     return Program.RunInstallCommand(args.Skip(1).ToArray());
+}
+
+if (args.Length > 0 && string.Equals(args[0], "worktree", StringComparison.OrdinalIgnoreCase))
+{
+    return await WorktreeCli.RunAsync(args.Skip(1).ToArray());
 }
 
 if (args.Contains("--help") || args.Contains("-h"))
@@ -24,6 +30,7 @@ if (args.Contains("--help") || args.Contains("-h"))
     Console.WriteLine("Usage:");
     Console.WriteLine("  UnityLeanMcp.Mcp [options]");
     Console.WriteLine("  UnityLeanMcp.Mcp install [--workspace <path>] [--project <path>]");
+    Console.WriteLine("  UnityLeanMcp.Mcp worktree hydrate [<target>] [options]");
     Console.WriteLine();
     Console.WriteLine("Options:");
     Console.WriteLine("  -p, --project <path>    Required (or set UNITY_LEAN_MCP_PROJECT_ROOT). Path to Unity project root directory.");
@@ -32,6 +39,8 @@ if (args.Contains("--help") || args.Contains("-h"))
     Console.WriteLine("Commands:");
     Console.WriteLine("  install                 Generate or update MCP client configs (Antigravity, VS Code, Cursor, Claude Code, Codex).");
     Console.WriteLine("                          Run 'UnityLeanMcp.Mcp install --help' for details.");
+    Console.WriteLine("  worktree                Hydrate an existing Unity git worktree with CoW Library/ seeding and Git LFS hydration.");
+    Console.WriteLine("                          Run 'UnityLeanMcp.Mcp worktree --help' for details.");
     Console.WriteLine();
     Console.WriteLine("Environment variables:");
     Console.WriteLine("  UNITY_LEAN_MCP_PROJECT_ROOT  Required (or pass --project / -p). Path to Unity project root directory.");
@@ -253,7 +262,7 @@ internal partial class Program
         return TryValidateUnityProjectRoot(projectPath, missingSubdirsHint: string.Empty, out resolvedProjectRoot, out errorMessage);
     }
 
-    private static bool TryParseOptionValue(
+    internal static bool TryParseOptionValue(
         string[] args,
         ref int index,
         string longName,

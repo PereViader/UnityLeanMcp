@@ -24,3 +24,99 @@ jobs:
       - name: Run unit and subsystem tests
         run: |
           dotnet test src/UnityLeanMcp.Mcp.Tests/UnityLeanMcp.Mcp.Tests.csproj --filter 'Category=Unit|Category=Subsystem' --logger "console;verbosity=normal" --blame-hang-timeout 5m --blame-hang-dump-type none
+
+  WorktreePlatformValidation:
+    name: Worktree CoW and Git LFS (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macos-apfs
+            os: macos-latest
+          - label: linux-btrfs
+            os: ubuntu-latest
+          - label: windows-refs
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Prepare macOS APFS and git-lfs
+        if: matrix.label == 'macos-apfs'
+        run: |
+          if ! command -v git-lfs >/dev/null 2>&1; then
+            brew install git-lfs
+          fi
+          git lfs version
+          df -T "${TMPDIR:-/tmp}" || diskutil info /
+
+      - name: Prepare Linux loopback Btrfs and git-lfs
+        if: matrix.label == 'linux-btrfs'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y btrfs-progs git-lfs
+          git lfs version
+          truncate -s 512M "${RUNNER_TEMP}/btrfs.img"
+          mkfs.btrfs "${RUNNER_TEMP}/btrfs.img"
+          sudo mkdir -p /mnt/btrfs
+          sudo mount -o loop "${RUNNER_TEMP}/btrfs.img" /mnt/btrfs
+          sudo chown "$(id -u):$(id -g)" /mnt/btrfs
+          df -T /mnt/btrfs
+
+      - name: Prepare Windows ReFS VHDX and git-lfs
+        if: matrix.label == 'windows-refs'
+        shell: pwsh
+        run: |
+          git lfs version
+          $vhdx = Join-Path $env:RUNNER_TEMP "refs_test.vhdx"
+          $script = Join-Path $env:RUNNER_TEMP "mount_refs.txt"
+          @(
+            "create vdisk file=""$vhdx"" maximum=4096 type=expandable"
+            "select vdisk file=""$vhdx"""
+            "attach vdisk"
+            "convert mbr"
+            "create partition primary"
+            "format fs=refs quick label=ReFSTest"
+            "assign letter=R"
+          ) | Set-Content -Path $script -Encoding ascii
+          diskpart /s $script
+          if ($LASTEXITCODE -ne 0) { throw "diskpart failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path "R:\")) { throw "Failed to mount ReFS volume at R:\" }
+          New-Item -ItemType Directory -Force -Path "R:\tmp" | Out-Null
+          Get-Volume -DriveLetter R | Format-List DriveLetter, FileSystem, FileSystemLabel, Size, SizeRemaining
+          fsutil fsinfo volumeinfo R:
+          if ($LASTEXITCODE -ne 0) { throw "fsutil failed with exit code $LASTEXITCODE" }
+
+      - name: Run Worktree tests (macOS APFS)
+        if: matrix.label == 'macos-apfs'
+        env:
+          UNITY_LEAN_MCP_EXPECT_COW: 'true'
+          UNITY_LEAN_MCP_EXPECT_LFS: 'true'
+        run: |
+          dotnet test src/UnityLeanMcp.Mcp.Tests/UnityLeanMcp.Mcp.Tests.csproj --filter 'FullyQualifiedName~WorktreeUnitTests|FullyQualifiedName~WorktreeSubsystemTests' --logger "console;verbosity=normal" --blame-hang-timeout 5m --blame-hang-dump-type none
+
+      - name: Run Worktree tests (Linux Btrfs)
+        if: matrix.label == 'linux-btrfs'
+        env:
+          TMPDIR: /mnt/btrfs
+          UNITY_LEAN_MCP_EXPECT_COW: 'true'
+          UNITY_LEAN_MCP_EXPECT_LFS: 'true'
+        run: |
+          dotnet test src/UnityLeanMcp.Mcp.Tests/UnityLeanMcp.Mcp.Tests.csproj --filter 'FullyQualifiedName~WorktreeUnitTests|FullyQualifiedName~WorktreeSubsystemTests' --logger "console;verbosity=normal" --blame-hang-timeout 5m --blame-hang-dump-type none
+
+      - name: Run Worktree tests (Windows ReFS)
+        if: matrix.label == 'windows-refs'
+        shell: pwsh
+        env:
+          TEMP: R:\tmp
+          TMP: R:\tmp
+          UNITY_LEAN_MCP_EXPECT_COW: 'true'
+          UNITY_LEAN_MCP_EXPECT_LFS: 'true'
+        run: |
+          dotnet test src/UnityLeanMcp.Mcp.Tests/UnityLeanMcp.Mcp.Tests.csproj --filter 'FullyQualifiedName~WorktreeUnitTests|FullyQualifiedName~WorktreeSubsystemTests' --logger "console;verbosity=normal" --blame-hang-timeout 5m --blame-hang-dump-type none
