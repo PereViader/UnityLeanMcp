@@ -86,9 +86,12 @@ jobs:
             "assign letter=R"
           ) | Set-Content -Path $script -Encoding ascii
           diskpart /s $script
+          if ($LASTEXITCODE -ne 0) { throw "diskpart failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path "R:\")) { throw "Failed to mount ReFS volume at R:\" }
           New-Item -ItemType Directory -Force -Path "R:\tmp" | Out-Null
-          fsutil fsinfo volumeinfo R:\
+          Get-Volume -DriveLetter R | Format-List DriveLetter, FileSystem, FileSystemLabel, Size, SizeRemaining
+          fsutil fsinfo volumeinfo R:
+          if ($LASTEXITCODE -ne 0) { throw "fsutil failed with exit code $LASTEXITCODE" }
 
       - name: Run Worktree tests (macOS APFS)
         if: matrix.label == 'macos-apfs'
