@@ -340,10 +340,10 @@ namespace UnityLeanMcp.Mcp.Tests
         }
 
         [Fact]
-        public void PollRefreshHandler_WhenForeignOperationInGate_DoesNotLeakForeignOpId()
+        public void PollRefreshHandler_WhenForeignOperationInGate_ReturnsBusyWithOpId()
         {
             UnityCommandGate.ForceReset();
-            Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, "super-secret-test-id", OperationStatus.Running, out _));
+            Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, "active-test-id", OperationStatus.Running, out _));
 
             var handler = new PollRefreshHandler();
 
@@ -353,8 +353,7 @@ namespace UnityLeanMcp.Mcp.Tests
             {
                 handler.Handle("", writer);
                 string response = Encoding.UTF8.GetString(stream.ToArray()).Trim();
-                Assert.Equal("BUSY test", response);
-                Assert.DoesNotContain("super-secret-test-id", response);
+                Assert.Equal("BUSY test active-test-id", response);
             }
 
             // Correlated poll for a different operationId
@@ -363,8 +362,7 @@ namespace UnityLeanMcp.Mcp.Tests
             {
                 handler.Handle("my-polled-refresh-op", writer);
                 string response = Encoding.UTF8.GetString(stream.ToArray()).Trim();
-                Assert.Equal("BUSY test", response);
-                Assert.DoesNotContain("super-secret-test-id", response);
+                Assert.Equal("BUSY test active-test-id", response);
             }
 
             UnityCommandGate.ForceReset();
@@ -514,7 +512,7 @@ namespace UnityLeanMcp.Mcp.Tests
                 using (var corrWriter = new StreamWriter(corrStream) { AutoFlush = true })
                 {
                     handler.Handle("interrupted-refresh-op", corrWriter);
-                    Assert.StartsWith("INTERRUPTION ", Encoding.UTF8.GetString(corrStream.ToArray()).Trim());
+                    Assert.Equal("COMPILING", Encoding.UTF8.GetString(corrStream.ToArray()).Trim());
                 }
             }
             finally
@@ -622,8 +620,8 @@ namespace UnityLeanMcp.Mcp.Tests
         }
 
         [Theory]
-        [InlineData(OperationKinds.Eval, "BUSY eval")]
-        [InlineData(OperationKinds.Test, "BUSY test")]
+        [InlineData(OperationKinds.Eval, "BUSY eval shared-op-id-123")]
+        [InlineData(OperationKinds.Test, "BUSY test shared-op-id-123")]
         public void PollRefreshHandler_WhenNonRefreshOperationSharesOperationId_ReturnsBusy(string activeKind, string expectedResponse)
         {
             const string sharedOpId = "shared-op-id-123";
@@ -815,10 +813,10 @@ namespace UnityLeanMcp.Mcp.Tests
                 // Correlated poll for an unknown operation ID still returns IDLE.
                 Assert.Equal("IDLE", InvokePollRefresh(handler, "unknown-refresh-op-id"));
 
-                // Correlated poll for a completed refresh result file still returns READY.
+                // Correlated poll for a completed refresh result file still returns DONE.
                 File.WriteAllText(completedResultFile,
                     $"{{\"operationId\":\"{completedOpId}\",\"success\":true,\"interrupted\":false,\"message\":\"\"}}");
-                Assert.Equal("READY", InvokePollRefresh(handler, completedOpId));
+                Assert.Equal("DONE", InvokePollRefresh(handler, completedOpId));
             }
             finally
             {

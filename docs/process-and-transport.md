@@ -9,7 +9,9 @@ Read when changing Editor discovery/startup, process identity, filesystem IPC, s
 Probe the project-bound socket before process heuristics. `UnityProcessManager` owns startup/shutdown orchestration; the identity store owns sidecar persistence and validated process acquisition; path resolution remains separate.
 
 - Serialize auto-start across hosts with a persistent startup lock file held open through readiness. Recheck ownership after acquiring it. Never unlink the held file.
-- Publish process identity before the PID pointer. Validate PID, start time, executable, and project root; a PID alone is unsafe after reuse.
+- Publish process identity atomically to a single `Temp/unity_lean_mcp_process.json` file. Validate PID, start time, executable, and project root; a PID alone is unsafe after reuse.
+- Delete any stale `Temp/unity_lean_mcp_port.txt` before launching Unity so startup polling never stalls on a dead port from a crashed process.
+- Liveness-only checks (`IsUnityRunning()`) short-circuit as soon as `Temp/UnityLockfile` is held, skipping process enumeration and OS command-line inspection when no PID is requested.
 - A held Unity project lock blocks conflicting startup even when its owner cannot be identified. It does not authorize terminating a process. Never delete Unity's own lockfile.
 - Validate executable candidates by installed Editor layout and executable permissions, not filename alone. Configured directories, Hub installs, and PATH candidates use the same validation. Return path and diagnostic together in an immutable result.
 - Default auto-start is interactive. `UNITY_BATCHMODE=true`, `1`, or `yes` explicitly selects `-batchmode -nographics`; do not infer this from CI/display variables.
@@ -60,9 +62,11 @@ Dispose internally acquired `Process` objects, including candidates from discove
 
 ### Transport details
 
-A port can be reused by another project after an Editor crash. Project validation must accompany every command on its own connection, not just a previous probe. Open a new connection for each command; the server closes it after the response. The host caches the last valid port from `PortFile` in memory and invalidates and re-reads it on socket failure (retrying once immediately if `PortFile` now points to a new port); project validation prevents a recycled port from being accepted as this Editor.
+A port can be reused by another project after an Editor crash. Project validation must accompany every command on its own connection, not just a previous probe. Open a new connection for each command; the server closes it after the response. When `ProjectCommandEnvelope.TryDecode` fails, the server replies `PROJECT_MISMATCH`; the host transport treats `PROJECT_MISMATCH` as a transport miss (`null`), invalidates its cached port, re-reads `PortFile`, and retries once immediately if `PortFile` points to a new port.
 
-Do not enable `SO_REUSEADDR` on Windows listeners: Winsock permits overlapping binds unlike the intended POSIX rebinding use. Select the OS through managed APIs on listener threads.
+The Editor binds an ephemeral `127.0.0.1:0` listener synchronously on the main thread during bootstrap, publishes `Temp/unity_lean_mcp_port.txt` immediately (retrying on the server loop only if the initial write hits transient contention), and always deletes `PortFile` on `StopServer()`, including before domain reload. There is no sticky port across reload and no `SO_REUSEADDR` listener option. During startup and reload readiness waiting, the host watches `PortFile` via `ResultFileWatcherPool` to wake immediately when the new endpoint appears.
+
+The host bounds loopback TCP `ConnectAsync` to a short connect timeout (300 ms) separate from the command read timeout (10 s / 30 s) so a closed or silently hijacked port never incurs Windows's ~2 s `WSAECONNREFUSED` SYN-retry stall or blocks for the full command timeout.
 
 Escape backslashes before interpreting line escapes or Windows paths can become control characters. Decode status prefixes centrally, including colon-delimited forms; fixed substring lengths and whitespace-first parsing can drop or retain payload characters. Match status tokens/prefixes rather than searching diagnostic text for words such as `busy`.
 

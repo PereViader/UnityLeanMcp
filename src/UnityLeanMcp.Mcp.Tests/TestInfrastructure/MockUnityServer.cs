@@ -139,7 +139,7 @@ public sealed class MockUnityServer : IAsyncDisposable, IDisposable
                 if (line == null) return;
                 if (!UnityLeanMcp.ProjectCommandEnvelope.TryDecode(line, ProjectRoot, out line))
                 {
-                    await writer.WriteLineAsync("ERROR: Unity project identity mismatch or missing project envelope");
+                    await writer.WriteLineAsync("PROJECT_MISMATCH");
                     return;
                 }
 

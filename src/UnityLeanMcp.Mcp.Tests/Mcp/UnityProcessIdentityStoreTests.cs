@@ -244,7 +244,7 @@ public sealed class UnityProcessIdentityStoreTests
     }
 
     private static FileUnityProcessIdentityStore CreateStore(string projectRoot) =>
-        new(Path.Combine(projectRoot, "Temp", "unity_lean_mcp_process.pid"));
+        new(Path.Combine(projectRoot, "Temp", "unity_lean_mcp_process.json"));
 
     private static string CreateProjectRoot()
     {

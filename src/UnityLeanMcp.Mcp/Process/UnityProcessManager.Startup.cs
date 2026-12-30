@@ -239,9 +239,9 @@ public partial class UnityProcessManager
         _logger.LogInformation("Auto-starting Unity Editor in {Mode} mode from '{UnityExe}'...", isBatchmode ? "batchmode" : "interactive", unityExe);
 
         Directory.CreateDirectory(_pathResolver.TempDir);
+        DeleteFileSilently(_pathResolver.PortFile);
         DeleteFileSilently(_pathResolver.LogFile);
-        DeleteFileSilently(_pathResolver.PidFile);
-        DeleteFileSilently(GetPidIdentityFilePath());
+        DeleteFileSilently(_pathResolver.ProcessIdentityFile);
         DeleteFileSilently(_pathResolver.CompilationErrorsFile);
         InvalidatePortCache();
 
@@ -329,13 +329,11 @@ public partial class UnityProcessManager
             try
             {
                 _processIdentityStore.Write(proc, unityExe, _pathResolver.ProjectRoot, isBatchmode ? "Batchmode" : "GUI");
-                FileIoRetryHelper.WriteTextAtomically(_pathResolver.PidFile, proc.Id.ToString());
             }
             catch (Exception ex)
             {
                 startupOutput?.Detach();
-                DeleteFileSilently(_pathResolver.PidFile);
-                DeleteFileSilently(GetPidIdentityFilePath());
+                DeleteFileSilently(_pathResolver.ProcessIdentityFile);
                 try
                 {
                     if (!proc.HasExited)
@@ -391,9 +389,13 @@ public partial class UnityProcessManager
         Stopwatch? progressStopwatch = null;
         TimeSpan lastProgressReport = TimeSpan.MinValue;
 
+        using var portWatcherPool = new ResultFileWatcherPool();
+        using var portWaiter = portWatcherPool.CreateWaiter(_pathResolver.PortFile);
+
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            portWaiter.ConsumeSignal();
 
             if (startedProcess != null && startedProcess.HasExited)
             {
@@ -448,7 +450,7 @@ public partial class UnityProcessManager
                     return;
                 }
             }
-            else if (startedProcess == null && !IsUnityRunning(out _))
+            else if (startedProcess == null && !IsUnityRunning())
             {
                 throw new InvalidOperationException("Unity background process is not running.");
             }
@@ -475,7 +477,7 @@ public partial class UnityProcessManager
                 ref lastProgressReport);
 
             int delayMs = AdaptiveBackoff.CalculateDelayMs(pollIteration++, StartupReadinessMaxPollIntervalMs);
-            await Task.Delay(delayMs, cancellationToken);
+            await portWaiter.WaitAsync(delayMs, cancellationToken);
         }
     }
 

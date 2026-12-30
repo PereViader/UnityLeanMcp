@@ -170,7 +170,7 @@ public class DecomposedComponentsTests
         string otherProject = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Assert.False(await transport.IsSocketReadyAsync(server.Port, otherProject));
         string? result = await transport.SendCommandAsync(server.Port, otherProject, "EVAL op-id return 1;");
-        Assert.StartsWith("ERROR:", result);
+        Assert.Null(result);
         Assert.Equal(0, dispatches);
         Assert.True(await transport.IsSocketReadyAsync(server.Port, server.ProjectRoot));
         Assert.Equal(1, dispatches);

@@ -50,13 +50,6 @@ namespace UnityLeanMcp
             }
             if (operation == null)
             {
-                if (IsTerminalInterruptedResult(operationId))
-                {
-                    writer.WriteLine("CANCELLED");
-                    writer.Flush();
-                    return;
-                }
-
                 writer.WriteLine("NO_OPERATION");
                 writer.Flush();
                 return;
@@ -77,16 +70,8 @@ namespace UnityLeanMcp
             {
                 var currentOp = UnityCommandGate.ReadSnapshot();
                 bool finished = currentOp == null ||
-                    !string.Equals(currentOp.OperationId, operationId, StringComparison.Ordinal) ||
-                    IsTerminalInterruptedResult(operation.Kind, operationId);
+                    !string.Equals(currentOp.OperationId, operationId, StringComparison.Ordinal);
                 writer.WriteLine(finished ? "CANCELLED" : "CANCELLING");
-                writer.Flush();
-                return;
-            }
-
-            if (IsTerminalInterruptedResult(operation.Kind, operationId))
-            {
-                writer.WriteLine("CANCELLED");
                 writer.Flush();
                 return;
             }
@@ -119,67 +104,11 @@ namespace UnityLeanMcp
                 {
                     return OperationCancelResult.NotCancelable;
                 }
-                return IsTerminalInterruptedResult(OperationKinds.Eval, operationId)
-                    ? OperationCancelResult.Cancelled
-                    : OperationCancelResult.Cancelling;
+                return UnityCommandGate.IsOwnedBy(operationId, OperationKinds.Eval)
+                    ? OperationCancelResult.Cancelling
+                    : OperationCancelResult.Cancelled;
             }
             return OperationCancelResult.NotCancelable;
-        }
-
-        internal static bool IsTerminalInterruptedResult(string operationId)
-        {
-            if (!UnityLeanMcpPaths.IsValidOperationId(operationId))
-            {
-                return false;
-            }
-
-            return IsTerminalInterruptedResultFile(UnityLeanMcpPaths.GetTestResultsFile(operationId), operationId)
-                || IsTerminalInterruptedResultFile(UnityLeanMcpPaths.GetEvalResultFile(operationId), operationId)
-                || IsTerminalInterruptedRefreshResult(UnityLeanMcpPaths.GetRefreshResultFile(operationId), operationId);
-        }
-
-        internal static bool IsTerminalInterruptedResult(string kind, string operationId)
-        {
-            if (!UnityLeanMcpPaths.IsValidOperationId(operationId))
-            {
-                return false;
-            }
-
-            if (string.Equals(kind, OperationKinds.Test, StringComparison.OrdinalIgnoreCase))
-            {
-                return IsTerminalInterruptedResultFile(UnityLeanMcpPaths.GetTestResultsFile(operationId), operationId);
-            }
-
-            if (string.Equals(kind, OperationKinds.Eval, StringComparison.OrdinalIgnoreCase))
-            {
-                return IsTerminalInterruptedResultFile(UnityLeanMcpPaths.GetEvalResultFile(operationId), operationId);
-            }
-
-            if (string.Equals(kind, OperationKinds.Refresh, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(kind, OperationKinds.Recompile, StringComparison.OrdinalIgnoreCase))
-            {
-                return IsTerminalInterruptedRefreshResult(UnityLeanMcpPaths.GetRefreshResultFile(operationId), operationId);
-            }
-
-            return IsTerminalInterruptedResult(operationId);
-        }
-
-        private static bool IsTerminalInterruptedResultFile(string path, string operationId)
-        {
-            return !string.IsNullOrEmpty(path)
-                && WorkerThreadSnapshots.TryReadOperationResult(path, out var result)
-                && result.OperationId == operationId
-                && (result.Interrupted
-                    || result.ResultState == OperationStatus.Cancelled
-                    || result.ResultState == OperationStatus.Interrupted);
-        }
-
-        private static bool IsTerminalInterruptedRefreshResult(string path, string operationId)
-        {
-            return !string.IsNullOrEmpty(path)
-                && WorkerThreadSnapshots.TryReadRefreshResult(path, out var result)
-                && result.OperationId == operationId
-                && result.Interrupted;
         }
     }
 }

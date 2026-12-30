@@ -7,7 +7,7 @@ public interface IUnityPathResolver
     string CompilationErrorsFile { get; }
     string PortFile { get; }
     string LogFile { get; }
-    string PidFile { get; }
+    string ProcessIdentityFile { get; }
     string StartupLockFile { get; }
     string TestRunningFile { get; }
     string GetResultFilePath(UnityOperationKind kind, string? operationId = null);

@@ -21,8 +21,7 @@ namespace UnityLeanMcp
                 operationId,
                 OperationKinds.Eval,
                 UnityLeanMcpPaths.GetEvalResultFile(operationId),
-                writer,
-                PollHelper.WriteOperationResultResponse);
+                writer);
         }
     }
 }

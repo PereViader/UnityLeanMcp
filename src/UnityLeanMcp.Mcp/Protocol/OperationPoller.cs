@@ -112,7 +112,7 @@ public class OperationPoller : IOperationPoller, IDisposable
             {
                 _logger?.LogTrace(ex, "Failed to send CANCEL_OPERATION command for {OpId}", opId);
             }
-            if (!_processManager.IsUnityRunning(out _))
+            if (!_processManager.IsUnityRunning())
                 return;
             int delay = AdaptiveBackoff.CalculateDelayMs(cancelIteration, 250);
             if (cancelIteration < 4)
@@ -202,7 +202,7 @@ public class OperationPoller : IOperationPoller, IDisposable
                 if (pollResp == null)
                 {
                     // Socket communication failed or port file is missing. Check if Unity process has died.
-                    if (!_processManager.IsUnityRunning(out _))
+                    if (!_processManager.IsUnityRunning())
                     {
                         _watcherPool.InvalidateForFilePath(spec.ResultFilePath);
 
@@ -333,7 +333,8 @@ public class OperationPoller : IOperationPoller, IDisposable
             return CompleteResult(spec, terminal);
         }
 
-        if (pollResp.StartsWith("SUCCESS", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(pollResp, "DONE", StringComparison.OrdinalIgnoreCase) ||
+            pollResp.StartsWith("SUCCESS", StringComparison.OrdinalIgnoreCase))
         {
             return TryConsumeTerminalResult(spec, out var terminalRes) ? terminalRes : null;
         }

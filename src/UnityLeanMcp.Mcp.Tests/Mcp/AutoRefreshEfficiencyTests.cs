@@ -28,6 +28,24 @@ public sealed class AutoRefreshEfficiencyTests
     }
 
     [Fact]
+    public async Task EvalAsync_WhenConcurrentEvalOwnsGateInPlayMode_WaitsAndPreservesPlayMode()
+    {
+        using var context = TestContext.Create();
+        context.Transport.IsPlayMode = true;
+        context.Transport.PendingRefreshBusyResponses = 1;
+
+        var result = await context.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.True(result.RefreshSkippedDueToPlayMode);
+        Assert.Contains(context.Transport.Commands, c => c.EndsWith(" SKIP_PLAYMODE", StringComparison.Ordinal));
+        Assert.DoesNotContain(context.Transport.Commands, c =>
+            c.StartsWith("REFRESH ", StringComparison.Ordinal) &&
+            !c.EndsWith(" SKIP_PLAYMODE", StringComparison.Ordinal));
+        Assert.Contains(context.Transport.Commands, c => c.StartsWith("EVAL ", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task EvalAsync_WhenInPlayMode_SkipsRefreshAndEvaluatesDirectly()
     {
         using var context = TestContext.Create();
@@ -37,7 +55,7 @@ public sealed class AutoRefreshEfficiencyTests
 
         Assert.True(result.Success);
         Assert.True(result.RefreshSkippedDueToPlayMode);
-        Assert.DoesNotContain(context.Transport.Commands, c => c.StartsWith("REFRESH ", StringComparison.Ordinal));
+        Assert.Single(context.Transport.Commands, c => c.StartsWith("REFRESH ", StringComparison.Ordinal) && c.EndsWith(" SKIP_PLAYMODE", StringComparison.Ordinal));
         Assert.Contains(context.Transport.Commands, c => c.StartsWith("EVAL ", StringComparison.Ordinal));
     }
 
@@ -45,7 +63,8 @@ public sealed class AutoRefreshEfficiencyTests
     public async Task EvalAsync_WhenBusyPlayMode_RefreshesBeforeEvaluating()
     {
         using var context = TestContext.Create();
-        context.Transport.AvailabilityResponse = "BUSY playmode";
+        context.Transport.AvailabilityResponse = "READY";
+        context.Transport.PendingRefreshBusyPlayModeResponses = 1;
 
         var result = await context.Client.EvalAsync("return 42;", cancellationToken: CancellationToken.None);
 
@@ -106,7 +125,7 @@ public sealed class AutoRefreshEfficiencyTests
         Assert.True(result.Success);
         Assert.False(result.RefreshSkippedDueToPlayMode);
         int firstEvalIndex = context.Transport.Commands.FindIndex(c => c.StartsWith("EVAL ", StringComparison.Ordinal));
-        int refreshIndex = context.Transport.Commands.FindIndex(c => c.StartsWith("REFRESH ", StringComparison.Ordinal));
+        int refreshIndex = context.Transport.Commands.FindIndex(c => c.StartsWith("REFRESH ", StringComparison.Ordinal) && !c.EndsWith(" SKIP_PLAYMODE", StringComparison.Ordinal));
         int secondEvalIndex = context.Transport.Commands.FindLastIndex(c => c.StartsWith("EVAL ", StringComparison.Ordinal));
         Assert.True(firstEvalIndex >= 0);
         Assert.True(refreshIndex > firstEvalIndex);
@@ -302,6 +321,8 @@ public sealed class AutoRefreshEfficiencyTests
         public string? AvailabilityResponse { get; set; }
         public int PendingEvalCompilingResponses { get; set; }
         public int PendingTestCompilingResponses { get; set; }
+        public int PendingRefreshBusyResponses { get; set; }
+        public int PendingRefreshBusyPlayModeResponses { get; set; }
         public bool RefreshShouldFail { get; set; }
         public int? FailRefreshAttempt { get; set; }
         public bool RefreshInterrupted { get; set; }
@@ -347,6 +368,23 @@ public sealed class AutoRefreshEfficiencyTests
 
             if (command.StartsWith("REFRESH ", StringComparison.Ordinal))
             {
+                if (PendingRefreshBusyResponses > 0)
+                {
+                    PendingRefreshBusyResponses--;
+                    return Task.FromResult<string?>("BUSY eval foreign-eval");
+                }
+
+                if (PendingRefreshBusyPlayModeResponses > 0)
+                {
+                    PendingRefreshBusyPlayModeResponses--;
+                    return Task.FromResult<string?>("BUSY playmode");
+                }
+
+                if (IsPlayMode && command.EndsWith(" SKIP_PLAYMODE", StringComparison.Ordinal))
+                {
+                    return Task.FromResult<string?>("PLAYMODE");
+                }
+
                 int attempt = ++_refreshAttempts;
                 bool shouldFail = RefreshShouldFail || (FailRefreshAttempt.HasValue && attempt == FailRefreshAttempt.Value);
                 string operationId = command.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1];

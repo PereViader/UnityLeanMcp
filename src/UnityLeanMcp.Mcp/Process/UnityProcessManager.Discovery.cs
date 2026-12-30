@@ -11,17 +11,26 @@ namespace UnityLeanMcp.Mcp;
 public partial class UnityProcessManager
 {
     /// <summary>
-    /// Detects Unity process liveness (checking Temp/unity_lean_mcp_process.pid, Temp/UnityLockfile, and system processes)
+    /// Detects Unity process liveness (checking Temp/unity_lean_mcp_process.json, Temp/UnityLockfile, and system processes)
     /// on Windows, macOS, and Linux.
     /// </summary>
-    public virtual bool IsUnityRunning(out int? processId)
+    public virtual bool IsUnityRunning(out int? processId) =>
+        IsUnityRunningCore(requirePid: true, out processId);
+
+    /// <summary>
+    /// Fast-path liveness check that skips process enumeration when Temp/UnityLockfile is held.
+    /// </summary>
+    public virtual bool IsUnityRunning() =>
+        IsUnityRunningCore(requirePid: false, out _);
+
+    private bool IsUnityRunningCore(bool requirePid, out int? processId)
     {
-        if (TryFindRunningPidFromPidFiles(out processId))
+        if (TryFindRunningPidFromIdentityFile(out processId))
         {
             return true;
         }
 
-        if (TryFindRunningPidFromLockFile(out processId))
+        if (TryFindRunningPidFromLockFile(requirePid, out processId))
         {
             return true;
         }
@@ -170,11 +179,10 @@ public partial class UnityProcessManager
         return "GUI";
     }
 
-    private bool TryFindRunningPidFromPidFiles(out int? processId)
+    private bool TryFindRunningPidFromIdentityFile(out int? processId)
     {
         processId = null;
 
-        string pidIdentityFile = GetPidIdentityFilePath();
         if (_processIdentityStore.TryRead(out var identity) && identity.ProcessId > 0)
         {
             if (IsOwnedPid(identity.ProcessId, identity))
@@ -183,37 +191,19 @@ public partial class UnityProcessManager
                 return true;
             }
 
-            DeleteFileSilently(_pathResolver.PidFile);
-            DeleteFileSilently(pidIdentityFile);
+            DeleteFileSilently(_pathResolver.ProcessIdentityFile);
             return false;
         }
 
-        if (!File.Exists(_pathResolver.PidFile))
+        if (File.Exists(_pathResolver.ProcessIdentityFile))
         {
-            return false;
-        }
-
-        try
-        {
-            string pidText = FileIoRetryHelper.ReadFileWithRetry(_pathResolver.PidFile).Trim();
-            if (int.TryParse(pidText, out int rawPid) && rawPid > 0 && IsOwnedPid(rawPid))
-            {
-                processId = rawPid;
-                return true;
-            }
-
-            DeleteFileSilently(_pathResolver.PidFile);
-            DeleteFileSilently(pidIdentityFile);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Error reading pid file {PidFile}", _pathResolver.PidFile);
+            DeleteFileSilently(_pathResolver.ProcessIdentityFile);
         }
 
         return false;
     }
 
-    private bool TryFindRunningPidFromLockFile(out int? processId)
+    private bool TryFindRunningPidFromLockFile(bool requirePid, out int? processId)
     {
         processId = null;
 
@@ -230,6 +220,11 @@ public partial class UnityProcessManager
 
         bool? isLocked = null;
         bool CheckIsLocked() => isLocked ??= FileIoRetryHelper.IsFileLocked(lockFilePath);
+
+        if (!requirePid && CheckIsLocked())
+        {
+            return true;
+        }
 
         if (TryReadLockFilePid(lockFilePath, out int lockPid) &&
             IsLockFilePidAlive(lockPid, CheckIsLocked))

@@ -54,6 +54,9 @@ public class UnityRefreshResult : IOperationResult
 
     [JsonPropertyName("message")]
     public string Message { get; set; } = "";
+
+    [JsonIgnore]
+    internal bool SkippedDueToPlayMode { get; set; }
 }
 
 public class UnityTestRunResult : IOperationResult

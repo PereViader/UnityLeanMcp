@@ -476,7 +476,8 @@ public sealed class AdaptiveBackoffAndResultFileWaiterTests : IDisposable
 
         var transport = new StubSocketTransport((_, _, cmd, _, _) =>
         {
-            if (cmd == "POLL_REFRESH") return Task.FromResult<string?>("PLAYMODE");
+            if (cmd.StartsWith("REFRESH ", StringComparison.Ordinal) && cmd.EndsWith(" SKIP_PLAYMODE", StringComparison.Ordinal))
+                return Task.FromResult<string?>("PLAYMODE");
             if (cmd.StartsWith("EVAL ", StringComparison.Ordinal))
             {
                 if (Interlocked.Increment(ref evalAttempts) == 1)

@@ -191,8 +191,27 @@ public sealed class OperationIdValidationTests : IDisposable
             new PollRefreshHandler().Handle(operationId, refreshWriter);
             Assert.Equal("ERROR Invalid refresh operation id.", Encoding.UTF8.GetString(refreshStream.ToArray()).Trim());
         }
+    }
 
-        Assert.False(UnityLeanMcpCompilationTracker.TryReadRefreshResultThreadSafe(operationId, out _));
+    [Fact]
+    public void RefreshHandler_AcceptsSkipPlayModeFlagAndRejectsInvalidSecondToken()
+    {
+        var handler = new RefreshHandler();
+        Assert.True(handler.ShouldSkipInPlayMode("op-123 SKIP_PLAYMODE"));
+        Assert.True(handler.ShouldSkipInPlayMode("op-123 skip_playmode"));
+        Assert.False(handler.ShouldSkipInPlayMode("op-123"));
+        Assert.False(handler.ShouldSkipInPlayMode("op-123 UNKNOWN_FLAG"));
+        Assert.False(handler.ShouldSkipInPlayMode("op id"));
+
+        using var badStream = new MemoryStream();
+        using var badWriter = new StreamWriter(badStream) { AutoFlush = true };
+        handler.Handle("op-123 UNKNOWN_FLAG", badWriter);
+        Assert.Equal("ERROR: Missing or invalid operation id", Encoding.UTF8.GetString(badStream.ToArray()).Trim());
+
+        using var spaceStream = new MemoryStream();
+        using var spaceWriter = new StreamWriter(spaceStream) { AutoFlush = true };
+        handler.Handle("op id", spaceWriter);
+        Assert.Equal("ERROR: Missing or invalid operation id", Encoding.UTF8.GetString(spaceStream.ToArray()).Trim());
     }
 
     [Theory]
@@ -207,7 +226,6 @@ public sealed class OperationIdValidationTests : IDisposable
 
         string response = Encoding.UTF8.GetString(stream.ToArray()).Trim();
         Assert.Equal("ERROR: Missing or invalid operation id", response);
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(operationId));
         Assert.False(UnityCommandGate.IsCancellationRequested(operationId));
         Assert.True(UnityCommandGate.IsOwnedBy("valid-active-op", OperationKinds.Eval));
     }
@@ -342,39 +360,6 @@ public sealed class OperationIdValidationTests : IDisposable
 
         string response = Encoding.UTF8.GetString(stream.ToArray()).Trim();
         Assert.Equal("ERROR: Missing operation id or test parameters", response);
-    }
-
-    [Fact]
-    public void CancelOperationHandler_IsTerminalInterruptedResult_ScopesProbeToOperationKind()
-    {
-        const string opId = "kind-scoped-op";
-        string testPath = UnityLeanMcpPaths.GetTestResultsFile(opId);
-        string evalPath = UnityLeanMcpPaths.GetEvalResultFile(opId);
-        string refreshPath = UnityLeanMcpPaths.GetRefreshResultFile(opId);
-
-        File.WriteAllText(testPath, "{\"runId\":\"" + opId + "\",\"success\":false,\"resultState\":\"Cancelled\"}");
-        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Recompile, opId));
-        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(opId));
-
-        File.Delete(testPath);
-        File.WriteAllText(evalPath, "{\"runId\":\"" + opId + "\",\"success\":false,\"interrupted\":true}");
-        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
-
-        File.Delete(evalPath);
-        File.WriteAllText(refreshPath, "{\"operationId\":\"" + opId + "\",\"completed\":true,\"interrupted\":true}");
-        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, opId));
-        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Recompile, opId));
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Eval, opId));
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, opId));
-
-        // Unknown kind falls back to checking all three files.
-        Assert.True(CancelOperationHandler.IsTerminalInterruptedResult("unknown-kind", opId));
-        Assert.False(CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Refresh, "../invalid"));
     }
 
     [Theory]

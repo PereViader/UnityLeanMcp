@@ -10,16 +10,22 @@ namespace UnityLeanMcp
         public bool IsMutating => true;
         public bool RequiresCompilationSettled => false;
         string ICommandHandler.OperationKind => OperationKind;
+        public virtual bool ShouldSkipInPlayMode(string payload) => false;
 
         internal string Kind => OperationKind;
         protected abstract string OperationKind { get; }
         protected abstract string StatusWord { get; }
         protected abstract void ExecuteCompilation();
 
+        protected virtual bool TryParsePayload(string payload, out string operationId)
+        {
+            operationId = payload?.Trim();
+            return UnityLeanMcpPaths.IsValidOperationId(operationId);
+        }
+
         public void Handle(string payload, StreamWriter writer)
         {
-            string operationId = payload?.Trim();
-            if (!UnityLeanMcpPaths.IsValidOperationId(operationId))
+            if (!TryParsePayload(payload, out string operationId))
             {
                 writer.WriteLine("ERROR: Missing or invalid operation id");
                 return;

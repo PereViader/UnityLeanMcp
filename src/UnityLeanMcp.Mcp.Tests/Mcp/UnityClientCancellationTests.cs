@@ -317,7 +317,7 @@ public sealed class UnityClientCancellationTests
                     return Task.FromResult<string?>("REFRESHING");
                 }
 
-                string[] parts = command.Split(' ', 2);
+                string[] parts = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
                 OperationId = parts[1];
                 RefreshDispatched.TrySetResult(true);
                 cancellationToken.Register(() => _refreshResponse.TrySetCanceled(cancellationToken));

@@ -60,7 +60,7 @@ public partial class UnityProcessManager : IUnityProcessManager
         _socketTransport = socketTransport ?? new UnitySocketTransport(logger);
         _logScanner = logScanner ?? new UnityLogScanner();
         _executableLocator = executableLocator ?? new UnityExecutableLocator(pathResolver, logger);
-        _processIdentityStore = processIdentityStore ?? new FileUnityProcessIdentityStore(pathResolver.PidFile);
+        _processIdentityStore = processIdentityStore ?? new FileUnityProcessIdentityStore(pathResolver.ProcessIdentityFile);
         ProcessProvider = processProvider;
         ProcessStarter = processStarter;
     }
@@ -85,8 +85,7 @@ public partial class UnityProcessManager : IUnityProcessManager
         string[] files =
         {
             _pathResolver.TestRunningFile,
-            _pathResolver.PidFile,
-            GetPidIdentityFilePath(),
+            _pathResolver.ProcessIdentityFile,
             _pathResolver.PortFile
         };
 
@@ -259,7 +258,7 @@ public partial class UnityProcessManager : IUnityProcessManager
 
     private async Task WaitForUnityExitAsync(CancellationToken cancellationToken)
     {
-        while (IsUnityRunning(out _))
+        while (IsUnityRunning())
         {
             await Task.Delay(200, cancellationToken);
         }
@@ -299,6 +298,4 @@ public partial class UnityProcessManager : IUnityProcessManager
     {
         try { File.Delete(path); } catch { }
     }
-
-    private string GetPidIdentityFilePath() => _processIdentityStore.FilePath;
 }

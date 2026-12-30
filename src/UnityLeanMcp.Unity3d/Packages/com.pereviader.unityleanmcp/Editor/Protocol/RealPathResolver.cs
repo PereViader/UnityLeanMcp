@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace UnityLeanMcp
@@ -14,6 +15,12 @@ namespace UnityLeanMcp
 
         private static readonly MethodInfo s_DirectoryResolveLinkTargetMethod =
             typeof(Directory).GetMethod("ResolveLinkTarget", BindingFlags.Public | BindingFlags.Static);
+
+        [DllImport("libc", EntryPoint = "realpath", CharSet = CharSet.Ansi, SetLastError = true)]
+        private static extern IntPtr UnixRealPath(string path, IntPtr resolvedPath);
+
+        [DllImport("libc", EntryPoint = "free")]
+        private static extern void UnixFree(IntPtr ptr);
 
         internal static StringComparison PathComparison =>
             RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -324,13 +331,57 @@ namespace UnityLeanMcp
 
         private static string ResolveOsLinkTarget(MethodInfo resolveMethod, string path)
         {
-            if (resolveMethod == null)
+            if (resolveMethod != null)
+            {
+                var info = resolveMethod.Invoke(null, new object[] { path, true }) as FileSystemInfo;
+                return info != null && !string.IsNullOrWhiteSpace(info.FullName) ? info.FullName : null;
+            }
+
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                return ResolveUnixRealPath(path);
+            }
+
+            return null;
+        }
+
+        private static string ResolveUnixRealPath(string path)
+        {
+            IntPtr ptr = IntPtr.Zero;
+            try
+            {
+                ptr = UnixRealPath(path, IntPtr.Zero);
+                if (ptr == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                int length = 0;
+                while (Marshal.ReadByte(ptr, length) != 0)
+                {
+                    length++;
+                }
+
+                if (length == 0)
+                {
+                    return null;
+                }
+
+                byte[] bytes = new byte[length];
+                Marshal.Copy(ptr, bytes, 0, length);
+                return Encoding.UTF8.GetString(bytes);
+            }
+            catch
             {
                 return null;
             }
-
-            var info = resolveMethod.Invoke(null, new object[] { path, true }) as FileSystemInfo;
-            return info != null && !string.IsNullOrWhiteSpace(info.FullName) ? info.FullName : null;
+            finally
+            {
+                if (ptr != IntPtr.Zero)
+                {
+                    UnixFree(ptr);
+                }
+            }
         }
 
         private static string CanonicalizeExistingPathCasing(string path)

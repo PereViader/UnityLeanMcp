@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -22,48 +21,6 @@ namespace UnityLeanMcp
         public string RunId { get; }
     }
 
-    internal sealed class WorkerOperationResultSnapshot
-    {
-        public WorkerOperationResultSnapshot(string operationId, bool success, bool interrupted, string message, string payload, string resultState, int failCount, int passCount, int skipCount)
-        {
-            OperationId = operationId;
-            Success = success;
-            Interrupted = interrupted;
-            Message = message;
-            Payload = payload;
-            ResultState = resultState;
-            FailCount = failCount;
-            PassCount = passCount;
-            SkipCount = skipCount;
-        }
-
-        public string OperationId { get; }
-        public bool Success { get; }
-        public bool Interrupted { get; }
-        public string Message { get; }
-        public string Payload { get; }
-        public string ResultState { get; }
-        public int FailCount { get; }
-        public int PassCount { get; }
-        public int SkipCount { get; }
-    }
-
-    internal sealed class WorkerRefreshResultSnapshot
-    {
-        public WorkerRefreshResultSnapshot(string operationId, bool success, bool interrupted, string message)
-        {
-            OperationId = operationId;
-            Success = success;
-            Interrupted = interrupted;
-            Message = message;
-        }
-
-        public string OperationId { get; }
-        public bool Success { get; }
-        public bool Interrupted { get; }
-        public string Message { get; }
-    }
-
     internal static class WorkerThreadSnapshots
     {
         internal static bool TryReadTestRunState(string path, out WorkerTestRunStateSnapshot snapshot)
@@ -81,62 +38,6 @@ namespace UnityLeanMcp
             }
 
             snapshot = new WorkerTestRunStateSnapshot(runId);
-            return true;
-        }
-
-        internal static bool TryReadOperationResult(string path, out WorkerOperationResultSnapshot snapshot)
-        {
-            snapshot = null;
-            if (!TryReadObject(path, out var values))
-            {
-                return false;
-            }
-
-            string operationId = GetString(values, "operationId");
-            if (string.IsNullOrEmpty(operationId))
-            {
-                operationId = GetString(values, "runId");
-            }
-
-            if (string.IsNullOrEmpty(operationId))
-            {
-                return false;
-            }
-
-            snapshot = new WorkerOperationResultSnapshot(
-                operationId,
-                GetBoolean(values, "success"),
-                GetBoolean(values, "interrupted") ||
-                string.Equals(GetString(values, "resultState"), "Interrupted", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(GetString(values, "resultState"), "Cancelled", StringComparison.OrdinalIgnoreCase),
-                GetString(values, "message"),
-                GetString(values, "payload"),
-                GetString(values, "resultState"),
-                GetInt32(values, "failCount"),
-                GetInt32(values, "passCount"),
-                GetInt32(values, "skipCount"));
-            return true;
-        }
-
-        internal static bool TryReadRefreshResult(string path, out WorkerRefreshResultSnapshot snapshot)
-        {
-            snapshot = null;
-            if (!TryReadObject(path, out var values))
-            {
-                return false;
-            }
-
-            string operationId = GetString(values, "operationId");
-            if (string.IsNullOrEmpty(operationId))
-            {
-                return false;
-            }
-
-            snapshot = new WorkerRefreshResultSnapshot(
-                operationId,
-                GetBoolean(values, "success"),
-                GetBoolean(values, "interrupted"),
-                GetString(values, "message"));
             return true;
         }
 
@@ -217,31 +118,6 @@ namespace UnityLeanMcp
         private static string GetString(Dictionary<string, object> values, string key)
         {
             return values.TryGetValue(key, out var value) ? value as string : null;
-        }
-
-        private static bool GetBoolean(Dictionary<string, object> values, string key)
-        {
-            return values.TryGetValue(key, out var value) && value is bool boolean && boolean;
-        }
-
-        private static int GetInt32(Dictionary<string, object> values, string key)
-        {
-            if (!values.TryGetValue(key, out var value))
-            {
-                return 0;
-            }
-
-            if (value is long longValue)
-            {
-                return longValue > int.MaxValue ? int.MaxValue : (longValue < int.MinValue ? int.MinValue : (int)longValue);
-            }
-
-            if (value is double doubleValue)
-            {
-                return doubleValue > int.MaxValue ? int.MaxValue : (doubleValue < int.MinValue ? int.MinValue : (int)doubleValue);
-            }
-
-            return 0;
         }
     }
 }

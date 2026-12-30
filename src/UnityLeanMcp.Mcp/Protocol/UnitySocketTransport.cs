@@ -17,8 +17,11 @@ public interface IUnitySocketTransport
 
 public class UnitySocketTransport : IUnitySocketTransport
 {
+    internal static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromMilliseconds(300);
     private static readonly UTF8Encoding s_Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly ILogger? _logger;
+
+    internal TimeSpan ConnectTimeout { get; init; } = DefaultConnectTimeout;
 
     public UnitySocketTransport(ILogger? logger = null)
     {
@@ -47,7 +50,18 @@ public class UnitySocketTransport : IUnitySocketTransport
         try
         {
             using var client = new TcpClient { NoDelay = true };
-            await client.ConnectAsync(IPAddress.Loopback, port, cts.Token);
+            TimeSpan effectiveConnectTimeout = timeout > TimeSpan.Zero && timeout < ConnectTimeout
+                ? timeout
+                : ConnectTimeout;
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token))
+            {
+                if (effectiveConnectTimeout > TimeSpan.Zero)
+                {
+                    connectCts.CancelAfter(effectiveConnectTimeout);
+                }
+
+                await client.ConnectAsync(IPAddress.Loopback, port, connectCts.Token);
+            }
 
             using var stream = client.GetStream();
             using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -55,7 +69,14 @@ public class UnitySocketTransport : IUnitySocketTransport
 
             await writer.WriteLineAsync(UnityLeanMcp.ProjectCommandEnvelope.Encode(projectRoot, command).AsMemory(), cts.Token);
             string? line = await reader.ReadLineAsync(cts.Token);
-            return line?.Trim();
+            string? response = line?.Trim();
+            if (string.Equals(response, "PROJECT_MISMATCH", StringComparison.Ordinal))
+            {
+                _logger?.LogTrace("Port {Port} rejected command due to project identity mismatch: {Command}", port, command);
+                return null;
+            }
+
+            return response;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

@@ -16,6 +16,7 @@ namespace UnityLeanMcp
         bool RequiresCompilationSettled => false;
         string OperationKind => null;
         bool AllowsPendingRefreshInPlayMode => false;
+        bool ShouldSkipInPlayMode(string payload) => false;
         bool IsExitCommand => false;
         void Handle(string payload, StreamWriter writer);
     }

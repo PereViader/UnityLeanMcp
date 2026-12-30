@@ -602,6 +602,10 @@ public class TieredAutowaitingTests
 
         await using var server = await MockUnityServer.StartAsync((srv, line) =>
         {
+            if (line.StartsWith("REFRESH ", StringComparison.Ordinal) && line.EndsWith(" SKIP_PLAYMODE", StringComparison.Ordinal))
+            {
+                return "PLAYMODE";
+            }
             if (line.StartsWith("POLL_REFRESH"))
             {
                 if (evalDispatched)
@@ -783,6 +787,44 @@ public class TieredAutowaitingTests
         Assert.True(result.Success, result.Message);
         Assert.Equal(2, refreshAttempts);
         Assert.Equal(4, barePollRefreshCalls);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_AbortedPlayModeExit_StopsWaitingWhenPollRefreshReturnsSteadyPlayMode()
+    {
+        int refreshAttempts = 0;
+        int barePollRefreshCalls = 0;
+
+        await using var server = await MockUnityServer.StartAsync((srv, line) =>
+        {
+            if (line == "POLL_REFRESH")
+            {
+                barePollRefreshCalls++;
+                return "PLAYMODE";
+            }
+
+            if (line.StartsWith("REFRESH ", StringComparison.Ordinal))
+            {
+                refreshAttempts++;
+                if (refreshAttempts == 1)
+                {
+                    return "BUSY playmode";
+                }
+
+                string opId = line.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1];
+                srv.WriteRefreshResult(opId, success: true);
+                return "REFRESHING";
+            }
+
+            return null;
+        }, new UnityClientOptions(PollIntervalMs: 1));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var result = await server.Client.RefreshAsync(isRecompile: false, progress: null, cancellationToken: cts.Token);
+
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(2, refreshAttempts);
+        Assert.Equal(1, barePollRefreshCalls);
     }
 
     private sealed class SyncProgress(Action<ProgressNotificationValue> onReport) : IProgress<ProgressNotificationValue>

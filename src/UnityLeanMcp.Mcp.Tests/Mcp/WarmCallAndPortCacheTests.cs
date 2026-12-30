@@ -41,10 +41,10 @@ public sealed class WarmCallAndPortCacheTests
         Assert.True(result.Success, result.Message);
         Assert.Equal(0, ctx.ProcessManager.EnsureRunningCalls);
         Assert.DoesNotContain(ctx.Transport.Commands, c => c == "PING");
-        Assert.Equal(3, ctx.Transport.Commands.Count);
-        Assert.Equal("POLL_REFRESH", ctx.Transport.Commands[0]);
-        Assert.StartsWith("REFRESH ", ctx.Transport.Commands[1], StringComparison.Ordinal);
-        Assert.StartsWith("EVAL ", ctx.Transport.Commands[2], StringComparison.Ordinal);
+        Assert.Equal(2, ctx.Transport.Commands.Count);
+        Assert.StartsWith("REFRESH ", ctx.Transport.Commands[0], StringComparison.Ordinal);
+        Assert.EndsWith(" SKIP_PLAYMODE", ctx.Transport.Commands[0], StringComparison.Ordinal);
+        Assert.StartsWith("EVAL ", ctx.Transport.Commands[1], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -200,7 +200,7 @@ public sealed class WarmCallAndPortCacheTests
             Assert.Equal(wrongPort, pm.ReadPortFile());
             File.WriteAllText(pm.PathResolver.PortFile, rightPort.ToString());
 
-            // Command sent to wrongPort is rejected by project validation (returns null),
+            // Command sent to wrongPort receives PROJECT_MISMATCH (treated as null transport miss),
             // invalidating cache and recovering on rightPort.
             string? response = await pm.ProbeSocketCommandAsync("POLL_REFRESH", 2, cts.Token);
             Assert.Equal("READY", response);
@@ -215,6 +215,97 @@ public sealed class WarmCallAndPortCacheTests
             TryDeleteDir(tempDir);
             TryDeleteDir(otherProjectDir);
         }
+    }
+
+    [Fact]
+    public async Task CancelOperationAsync_WhenCachedPortReturnsProjectMismatch_InvalidatesAndReachesRealEditor()
+    {
+        string tempDir = CreateTempProjectDir();
+        string otherProjectDir = CreateTempProjectDir();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        var wrongListener = new TcpListener(IPAddress.Loopback, 0);
+        wrongListener.Start();
+        int wrongPort = ((IPEndPoint)wrongListener.LocalEndpoint).Port;
+
+        var rightListener = new TcpListener(IPAddress.Loopback, 0);
+        rightListener.Start();
+        int rightPort = ((IPEndPoint)rightListener.LocalEndpoint).Port;
+
+        int rightCancelCount = 0;
+        Task wrongServer = RunEchoServerAsync(wrongListener, otherProjectDir, "READY", cts.Token);
+        Task rightServer = Task.Run(async () =>
+        {
+            while (!cts.Token.IsCancellationRequested)
+            {
+                TcpClient tcp;
+                try { tcp = await rightListener.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+
+                _ = Task.Run(async () =>
+                {
+                    using (tcp)
+                    using (var stream = tcp.GetStream())
+                    using (var reader = new StreamReader(stream, Encoding.UTF8))
+                    using (var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true })
+                    {
+                        string? raw = await reader.ReadLineAsync(cts.Token);
+                        if (raw == null || !UnityLeanMcp.ProjectCommandEnvelope.TryDecode(raw, tempDir, out string cmd))
+                        {
+                            await writer.WriteLineAsync("PROJECT_MISMATCH".AsMemory(), cts.Token);
+                            return;
+                        }
+
+                        if (cmd.StartsWith("CANCEL_OPERATION ", StringComparison.Ordinal))
+                        {
+                            Interlocked.Increment(ref rightCancelCount);
+                            await writer.WriteLineAsync("CANCELLED".AsMemory(), cts.Token);
+                        }
+                    }
+                }, cts.Token);
+            }
+        });
+
+        try
+        {
+            var pm = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance);
+            File.WriteAllText(pm.PathResolver.PortFile, wrongPort.ToString());
+            Assert.Equal(wrongPort, pm.ReadPortFile());
+            File.WriteAllText(pm.PathResolver.PortFile, rightPort.ToString());
+
+            using var poller = new OperationPoller(pm, pm.PathResolver, new UnitySocketTransport());
+            await poller.CancelOperationAsync("op-123", "eval", cts.Token);
+
+            Assert.Equal(1, rightCancelCount);
+            Assert.Equal(rightPort, pm.ReadPortFile());
+        }
+        finally
+        {
+            cts.Cancel();
+            wrongListener.Stop();
+            rightListener.Stop();
+            try { await Task.WhenAll(wrongServer, rightServer); } catch { }
+            TryDeleteDir(tempDir);
+            TryDeleteDir(otherProjectDir);
+        }
+    }
+
+    [Fact]
+    public async Task SendCommandAsync_ClosedLoopbackPort_FailsFastWithConnectTimeout()
+    {
+        var tempListener = new TcpListener(IPAddress.Loopback, 0);
+        tempListener.Start();
+        int closedPort = ((IPEndPoint)tempListener.LocalEndpoint).Port;
+        tempListener.Stop();
+
+        var transport = new UnitySocketTransport();
+        var sw = Stopwatch.StartNew();
+        string? response = await transport.SendCommandAsync(closedPort, Path.GetTempPath(), "PING", timeoutSeconds: 10);
+        sw.Stop();
+
+        Assert.Null(response);
+        Assert.True(sw.ElapsedMilliseconds < 800,
+            $"Expected fast closed-port failure (<800ms), got {sw.ElapsedMilliseconds}ms.");
     }
 
     [Fact]
@@ -349,7 +440,10 @@ public sealed class WarmCallAndPortCacheTests
                     {
                         string? raw = await reader.ReadLineAsync(ct);
                         if (raw == null || !UnityLeanMcp.ProjectCommandEnvelope.TryDecode(raw, expectedProjectRoot, out _))
+                        {
+                            await writer.WriteLineAsync("PROJECT_MISMATCH".AsMemory(), ct);
                             return;
+                        }
 
                         await writer.WriteLineAsync(reply.AsMemory(), ct);
                     }
@@ -447,7 +541,7 @@ public sealed class WarmCallAndPortCacheTests
 
             if (command.StartsWith("REFRESH ", StringComparison.Ordinal))
             {
-                string opId = command["REFRESH ".Length..];
+                string opId = command.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1];
                 File.WriteAllText(
                     _resolver.GetResultFilePath(UnityOperationKind.Refresh, opId),
                     JsonSerializer.Serialize(new UnityRefreshResult { OperationId = opId, Success = true }));

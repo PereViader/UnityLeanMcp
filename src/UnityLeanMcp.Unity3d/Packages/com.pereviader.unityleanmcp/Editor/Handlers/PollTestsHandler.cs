@@ -1,4 +1,3 @@
-using System;
 using System.IO;
 
 namespace UnityLeanMcp
@@ -24,7 +23,6 @@ namespace UnityLeanMcp
                 OperationKinds.Test,
                 resultFilePath,
                 writer,
-                WriteTerminalResult,
                 w =>
                 {
                     if (RunTestsHandler.TryReadRunningStateJson(operationId, out string json))
@@ -34,27 +32,6 @@ namespace UnityLeanMcp
                     }
                     return false;
                 });
-        }
-
-        private static void WriteTerminalResult(WorkerOperationResultSnapshot res, StreamWriter writer)
-        {
-            string skipStr = res.SkipCount > 0 ? $", {res.SkipCount} skipped" : "";
-            if (res.Success)
-            {
-                writer.WriteLine($"SUCCESS {res.PassCount} passed{skipStr}");
-            }
-            else if (res.Interrupted)
-            {
-                writer.WriteLine($"INTERRUPTION {PollHelper.EscapeLine(res.Message)}");
-            }
-            else if (!string.IsNullOrEmpty(res.Message))
-            {
-                writer.WriteLine($"FAILURE {PollHelper.EscapeLine(res.Message)}");
-            }
-            else
-            {
-                writer.WriteLine($"FAILURE {res.FailCount} failed, {res.PassCount} passed{skipStr}");
-            }
         }
     }
 }

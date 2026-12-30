@@ -124,8 +124,7 @@ public class UnityClient : IUnityClient, IDisposable
             if (check != null)
             {
                 if (string.Equals(kind, "playmode", StringComparison.OrdinalIgnoreCase) &&
-                    (string.Equals(check, "PLAYMODE", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(check, "BUSY playmode", StringComparison.OrdinalIgnoreCase)))
+                    string.Equals(check, "BUSY playmode", StringComparison.OrdinalIgnoreCase))
                 {
                     observedBusy = true;
                     await Task.Delay(delayMs, cancellationToken);
@@ -161,7 +160,7 @@ public class UnityClient : IUnityClient, IDisposable
                 }
             }
 
-            if (check == null && !_processManager.IsUnityRunning(out _)) return;
+            if (check == null && !_processManager.IsUnityRunning()) return;
             await Task.Delay(delayMs, cancellationToken);
         }
     }
@@ -173,10 +172,17 @@ public class UnityClient : IUnityClient, IDisposable
     /// Refreshes AssetDatabase, waits for compilation, and returns diagnostics.
     /// If isRecompile is true, triggers clean script recompilation.
     /// </summary>
-    public virtual async Task<UnityRefreshResult> RefreshAsync(
+    public virtual Task<UnityRefreshResult> RefreshAsync(
         bool isRecompile = false,
         IProgress<ProgressNotificationValue>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RefreshInternalAsync(isRecompile, skipIfPlayMode: false, progress, cancellationToken);
+
+    private async Task<UnityRefreshResult> RefreshInternalAsync(
+        bool isRecompile,
+        bool skipIfPlayMode,
+        IProgress<ProgressNotificationValue>? progress,
+        CancellationToken cancellationToken)
     {
         string opId = Guid.NewGuid().ToString("N");
 
@@ -187,7 +193,11 @@ public class UnityClient : IUnityClient, IDisposable
             Message = "Checking Unity Editor connection..."
         });
 
-        string triggerCommand = isRecompile ? $"RECOMPILE {opId}" : $"REFRESH {opId}";
+        string triggerCommand = isRecompile
+            ? $"RECOMPILE {opId}"
+            : skipIfPlayMode
+                ? $"REFRESH {opId} SKIP_PLAYMODE"
+                : $"REFRESH {opId}";
 
         _logger.LogInformation("Triggering {Kind} operation with id {OpId}...", isRecompile ? "recompile" : "refresh", opId);
 
@@ -213,19 +223,30 @@ public class UnityClient : IUnityClient, IDisposable
                 ExistingOperationId = opId,
                 HandleCompilationBusyWithRefresh = false,
                 EnsureUnityRunningOnNoResponse = true,
-                ExitedMessage = "Unity exited before the refresh completed."
+                ExitedMessage = "Unity exited before the refresh completed.",
+                CustomInitialResponseHandler = skipIfPlayMode
+                    ? (id, response) => string.Equals(response, "PLAYMODE", StringComparison.OrdinalIgnoreCase)
+                        ? new UnityRefreshResult
+                        {
+                            OperationId = id,
+                            Success = true,
+                            SkippedDueToPlayMode = true
+                        }
+                        : null
+                    : null
             },
             cancellationToken);
     }
 
     private Task<UnityRefreshResult> RefreshBeforeUsingCompiledAssembliesAsync(
+        bool skipIfPlayMode,
         IProgress<ProgressNotificationValue>? progress,
         CancellationToken cancellationToken) =>
         // A passive readiness observation cannot be a source-freshness
         // guarantee: Unity may not yet have received an external file-change
         // notification. Every compiled-code consumer therefore crosses the
         // correlated refresh barrier before dispatch.
-        RefreshAsync(isRecompile: false, progress, cancellationToken);
+        RefreshInternalAsync(isRecompile: false, skipIfPlayMode, progress, cancellationToken);
 
     private async Task<UnityRefreshResult> WaitForCompilationToSettleAsync(
         string opId,
@@ -273,6 +294,7 @@ public class UnityClient : IUnityClient, IDisposable
             PollIntervalMs = PollIntervalMs,
             OnResultFound = CompleteRefreshResult,
             CustomResponseHandler = (pollResp, ct) => Task.FromResult(
+                string.Equals(pollResp, "DONE", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(pollResp, "READY", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(pollResp, "COMPILATION_ERROR", StringComparison.OrdinalIgnoreCase)
                     ? TryReadJsonFile<UnityRefreshResult>(resultFilePath, r => r.OperationId == opId)
@@ -320,20 +342,15 @@ public class UnityClient : IUnityClient, IDisposable
             Message = preRefreshMessage
         });
 
-        string? state = await SendCommandAsync("POLL_REFRESH", 10, cancellationToken);
-        bool isPlayMode = string.Equals(state, "PLAYMODE", StringComparison.OrdinalIgnoreCase);
-
-        if (!isPlayMode)
+        var (refreshFailure, isPlayMode) = await RunPreRefreshBarrierAsync<UnityEvalResult>(
+            progress,
+            preRefreshMessage,
+            scaledMaxProgress: 40,
+            skipIfPlayMode: true,
+            cancellationToken);
+        if (refreshFailure != null)
         {
-            UnityEvalResult? refreshFailure = await RunPreRefreshBarrierAsync<UnityEvalResult>(
-                progress,
-                preRefreshMessage,
-                scaledMaxProgress: 40,
-                cancellationToken);
-            if (refreshFailure != null)
-            {
-                return refreshFailure;
-            }
+            return refreshFailure;
         }
 
         progress?.Report(new ProgressNotificationValue
@@ -407,10 +424,11 @@ public class UnityClient : IUnityClient, IDisposable
             Message = preRefreshMessage
         });
 
-        UnityTestRunResult? refreshFailure = await RunPreRefreshBarrierAsync<UnityTestRunResult>(
+        var (refreshFailure, _) = await RunPreRefreshBarrierAsync<UnityTestRunResult>(
             progress,
             preRefreshMessage,
             scaledMaxProgress: null,
+            skipIfPlayMode: false,
             cancellationToken);
         if (refreshFailure != null)
         {
@@ -568,10 +586,11 @@ public class UnityClient : IUnityClient, IDisposable
         CancellationToken cancellationToken) where TResult : class, IOperationResult, new() =>
         _operationPoller.PollOperationUntilTerminalAsync(spec, cancellationToken);
 
-    private async Task<TResult?> RunPreRefreshBarrierAsync<TResult>(
+    private async Task<(TResult? Failure, bool SkippedDueToPlayMode)> RunPreRefreshBarrierAsync<TResult>(
         IProgress<ProgressNotificationValue>? progress,
         string defaultMessage,
         int? scaledMaxProgress,
+        bool skipIfPlayMode,
         CancellationToken cancellationToken) where TResult : class, IOperationResult, new()
     {
         IProgress<ProgressNotificationValue>? refreshProgress = progress == null
@@ -597,9 +616,12 @@ public class UnityClient : IUnityClient, IDisposable
         // and waits for its durable result before dispatch. A normal AssetDatabase
         // refresh is a cheap no-op when no assets have changed.
         UnityRefreshResult refreshResult = await RefreshBeforeUsingCompiledAssembliesAsync(
+            skipIfPlayMode,
             refreshProgress,
             cancellationToken);
-        return refreshResult.Success ? null : CreateRefreshFailureResult<TResult>(refreshResult);
+        return refreshResult.Success
+            ? (null, refreshResult.SkippedDueToPlayMode)
+            : (CreateRefreshFailureResult<TResult>(refreshResult), false);
     }
 
     private static TResult CreateRefreshFailureResult<TResult>(
@@ -633,6 +655,7 @@ public class UnityClient : IUnityClient, IDisposable
         public bool HandleCompilationBusyWithRefresh { get; init; } = true;
         public bool EnsureUnityRunningOnNoResponse { get; init; }
         public string ExitedMessage { get; init; } = "Unity exited before the operation completed.";
+        public Func<string, string, TResult?>? CustomInitialResponseHandler { get; init; }
     }
 
     private async Task<TResult> DispatchMutatingCommandAsync<TResult>(
@@ -688,7 +711,7 @@ public class UnityClient : IUnityClient, IDisposable
                     if (spec.EnsureUnityRunningOnNoResponse && !hasEnsuredRunning)
                     {
                         hasEnsuredRunning = true;
-                        if (!_processManager.IsUnityRunning(out _))
+                        if (!_processManager.IsUnityRunning())
                         {
                             cancellationMayBeNeeded = false;
                         }
@@ -710,7 +733,7 @@ public class UnityClient : IUnityClient, IDisposable
                         continue;
                     }
 
-                    if (!_processManager.IsUnityRunning(out _))
+                    if (!_processManager.IsUnityRunning())
                         return new TResult { OperationId = opId, Success = false, Interrupted = true, Message = spec.ExitedMessage };
                     int retryDelayMs = AdaptiveBackoff.CalculateDelayMs(reconnectRetryIteration++, PollIntervalMs);
                     await Task.Delay(retryDelayMs, cancellationToken);
@@ -745,7 +768,7 @@ public class UnityClient : IUnityClient, IDisposable
                         });
 
                         spec.OnRefreshBarrierRan?.Invoke();
-                        var compResult = await RefreshBeforeUsingCompiledAssembliesAsync(spec.Progress, cancellationToken);
+                        var compResult = await RefreshBeforeUsingCompiledAssembliesAsync(skipIfPlayMode: false, spec.Progress, cancellationToken);
                         if (!compResult.Success)
                         {
                             return CreateRefreshFailureResult<TResult>(compResult, opId);
@@ -757,6 +780,12 @@ public class UnityClient : IUnityClient, IDisposable
 
                     await WaitForActiveOperationAsync(busyInfo.kind, busyInfo.opId, spec.Progress, cancellationToken, busyWaitIteration++);
                     continue;
+                }
+
+                if (spec.CustomInitialResponseHandler?.Invoke(opId, initialResponse) is { } customResult)
+                {
+                    cancellationMayBeNeeded = false;
+                    return customResult;
                 }
 
                 // The poller owns cancellation once dispatch hands off.
@@ -838,7 +867,7 @@ public class UnityClient : IUnityClient, IDisposable
             {
                 // Reload can close this read-only request after test completion.
                 // The captured report survives in the Editor's native session state.
-                if (_processManager.IsUnityRunning(out _))
+                if (_processManager.IsUnityRunning())
                 {
                     int retryDelayMs = AdaptiveBackoff.CalculateDelayMs(reconnectRetryIteration++, PollIntervalMs);
                     await Task.Delay(retryDelayMs, cancellationToken);

@@ -624,7 +624,7 @@ public class UnityProcessManagerTests
             using Process currentProcess = Process.GetCurrentProcess();
             string executablePath = currentProcess.MainModule?.FileName ?? throw new InvalidOperationException();
 
-            var backingStore = new FileUnityProcessIdentityStore(resolver.PidFile);
+            var backingStore = new FileUnityProcessIdentityStore(resolver.ProcessIdentityFile);
             backingStore.Write(currentProcess, executablePath, projectRoot);
             var countingStore = new CountingIdentityStore(backingStore);
 
@@ -758,7 +758,7 @@ public class UnityProcessManagerTests
                 capturedPsi.ArgumentList);
             Assert.False(capturedPsi.CreateNoWindow);
 
-            var store = new FileUnityProcessIdentityStore(resolver.PidFile);
+            var store = new FileUnityProcessIdentityStore(resolver.ProcessIdentityFile);
             Assert.True(store.TryRead(out var identity));
             Assert.Equal("GUI", identity.Mode);
             Assert.Equal(dummyPid, identity.ProcessId);
@@ -813,7 +813,7 @@ public class UnityProcessManagerTests
                 capturedPsi.ArgumentList);
             Assert.True(capturedPsi.CreateNoWindow);
 
-            var store = new FileUnityProcessIdentityStore(resolver.PidFile);
+            var store = new FileUnityProcessIdentityStore(resolver.ProcessIdentityFile);
             Assert.True(store.TryRead(out var identity));
             Assert.Equal("Batchmode", identity.Mode);
             Assert.Equal(dummyPid, identity.ProcessId);
@@ -950,7 +950,7 @@ public class UnityProcessManagerTests
         public string CompilationErrorsFile => Path.Combine(TempDir, "unity_compilation_errors.txt");
         public string PortFile => Path.Combine(TempDir, "unity_lean_mcp_port.txt");
         public string LogFile => Path.Combine(TempDir, "unity_background_log.txt");
-        public string PidFile => Path.Combine(TempDir, "unity_lean_mcp_process.pid");
+        public string ProcessIdentityFile => Path.Combine(TempDir, "unity_lean_mcp_process.json");
         public string StartupLockFile => Path.Combine(TempDir, "unity_lean_mcp_startup.lock");
         public string TestRunningFile => Path.Combine(TempDir, "unity_test_running.txt");
         public string GetResultFilePath(UnityOperationKind kind, string? operationId = null) =>
@@ -1060,7 +1060,7 @@ public class UnityProcessManagerTests
         {
             // Simulate already running Unity instance
             await File.WriteAllTextAsync(Path.Combine(unityTemp, "unity_lean_mcp_port.txt"), port.ToString());
-            await File.WriteAllTextAsync(Path.Combine(unityTemp, "unity_lean_mcp_process.pid"), Environment.ProcessId.ToString());
+            TestProcessProvider.WriteTrustedPidFile(tempDir);
 
             // Write historical compilation error to unity_background_log.txt
             string historicalErrorLog = "Assets/Scripts/Broken.cs(10,5): error CS0103: The name 'foo' does not exist in the current context\n";
@@ -1069,7 +1069,7 @@ public class UnityProcessManagerTests
             var procManager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance)
             {
                 // The test uses the host test process as a stand-in for Unity.
-                // Inject it explicitly now that production PID files require ownership metadata.
+                // Inject it explicitly now that production identity files require ownership metadata.
                 ProcessProvider = () => new[] { Process.GetCurrentProcess() }
             };
 
@@ -1152,7 +1152,7 @@ public class UnityProcessManagerTests
         {
             // Simulate already running Unity instance
             await File.WriteAllTextAsync(Path.Combine(unityTemp, "unity_lean_mcp_port.txt"), port.ToString());
-            await File.WriteAllTextAsync(Path.Combine(unityTemp, "unity_lean_mcp_process.pid"), Environment.ProcessId.ToString());
+            TestProcessProvider.WriteTrustedPidFile(tempDir);
 
             // Write historical compilation error to unity_background_log.txt
             string historicalErrorLog = "Assets/Scripts/Broken.cs(10,5): error CS0103: The name 'foo' does not exist in the current context\n";
@@ -1161,7 +1161,7 @@ public class UnityProcessManagerTests
             var procManager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance)
             {
                 // The test uses the host test process as a stand-in for Unity.
-                // Inject it explicitly now that production PID files require ownership metadata.
+                // Inject it explicitly now that production identity files require ownership metadata.
                 ProcessProvider = () => new[] { Process.GetCurrentProcess() }
             };
 
@@ -1377,24 +1377,51 @@ public class UnityProcessManagerTests
     }
 
     [Fact]
-    public void IsUnityRunning_LiveUnrelatedPidInPidFileIsRejected()
+    public void IsUnityRunning_FastPathWithHeldLockfile_SkipsProcessEnumeration()
     {
-        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_unrelated_pid_" + Guid.NewGuid().ToString("N"));
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_fast_lock_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(tempDir, "Temp"));
-        using var unrelatedProcess = StartDummyProcess();
+        string lockFilePath = Path.Combine(tempDir, "Temp", "UnityLockfile");
+
+        try
+        {
+            using var heldLock = new FileStream(lockFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            int processProviderCalls = 0;
+            var manager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance)
+            {
+                ProcessProvider = () =>
+                {
+                    processProviderCalls++;
+                    return Array.Empty<Process>();
+                }
+            };
+
+            Assert.True(manager.IsUnityRunning());
+            Assert.Equal(0, processProviderCalls);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void IsUnityRunning_CorruptIdentityFileIsRejectedAndDeleted()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_corrupt_identity_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "Temp"));
 
         try
         {
             var manager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance);
-            File.WriteAllText(manager.PathResolver.PidFile, unrelatedProcess.Id.ToString());
+            File.WriteAllText(manager.PathResolver.ProcessIdentityFile, "{not valid json");
 
             Assert.False(manager.IsUnityRunning(out int? processId));
             Assert.Null(processId);
-            Assert.False(File.Exists(manager.PathResolver.PidFile));
+            Assert.False(File.Exists(manager.PathResolver.ProcessIdentityFile));
         }
         finally
         {
-            try { if (!unrelatedProcess.HasExited) unrelatedProcess.Kill(true); } catch { }
             try { Directory.Delete(tempDir, true); } catch { }
         }
     }
@@ -1409,9 +1436,8 @@ public class UnityProcessManagerTests
         try
         {
             var manager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance);
-            File.WriteAllText(manager.PathResolver.PidFile, process.Id.ToString());
             File.WriteAllText(
-                manager.PathResolver.PidFile + ".identity.json",
+                manager.PathResolver.ProcessIdentityFile,
                 System.Text.Json.JsonSerializer.Serialize(new
                 {
                     ProcessId = process.Id,
@@ -1422,7 +1448,7 @@ public class UnityProcessManagerTests
 
             Assert.False(manager.IsUnityRunning(out int? processId));
             Assert.Null(processId);
-            Assert.False(File.Exists(manager.PathResolver.PidFile + ".identity.json"));
+            Assert.False(File.Exists(manager.PathResolver.ProcessIdentityFile));
         }
         finally
         {
@@ -1441,9 +1467,8 @@ public class UnityProcessManagerTests
         try
         {
             var manager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance);
-            File.WriteAllText(manager.PathResolver.PidFile, process.Id.ToString());
             File.WriteAllText(
-                manager.PathResolver.PidFile + ".identity.json",
+                manager.PathResolver.ProcessIdentityFile,
                 System.Text.Json.JsonSerializer.Serialize(new
                 {
                     ProcessId = process.Id,
@@ -1463,7 +1488,7 @@ public class UnityProcessManagerTests
     }
 
     [Fact]
-    public void IsUnityRunning_MatchingIdentityRecoversWhenPidPointerIsMissing()
+    public void IsUnityRunning_MatchingIdentityFileWorksDirectly()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "unity_pm_test_identity_recovery_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(tempDir, "Temp"));
@@ -1473,7 +1498,7 @@ public class UnityProcessManagerTests
         {
             var manager = new UnityProcessManager(tempDir, NullLogger<UnityProcessManager>.Instance);
             File.WriteAllText(
-                manager.PathResolver.PidFile + ".identity.json",
+                manager.PathResolver.ProcessIdentityFile,
                 System.Text.Json.JsonSerializer.Serialize(new
                 {
                     ProcessId = process.Id,
@@ -1957,9 +1982,8 @@ public class UnityProcessManagerTests
 
         try
         {
-            File.WriteAllText(manager.PathResolver.PidFile, currentProcess.Id.ToString());
             File.WriteAllText(
-                manager.PathResolver.PidFile + ".identity.json",
+                manager.PathResolver.ProcessIdentityFile,
                 System.Text.Json.JsonSerializer.Serialize(new
                 {
                     ProcessId = currentProcess.Id,
@@ -2053,7 +2077,7 @@ public class UnityProcessManagerTests
         Assert.Equal(Path.Combine(resolver.TempDir, "unity_compilation_errors.txt"), resolver.CompilationErrorsFile);
         Assert.Equal(Path.Combine(resolver.TempDir, "unity_lean_mcp_port.txt"), resolver.PortFile);
         Assert.Equal(Path.Combine(resolver.TempDir, "unity_background_log.txt"), resolver.LogFile);
-        Assert.Equal(Path.Combine(resolver.TempDir, "unity_lean_mcp_process.pid"), resolver.PidFile);
+        Assert.Equal(Path.Combine(resolver.TempDir, "unity_lean_mcp_process.json"), resolver.ProcessIdentityFile);
         Assert.Equal(Path.Combine(resolver.TempDir, "unity_lean_mcp_startup.lock"), resolver.StartupLockFile);
         Assert.Equal(Path.Combine(resolver.TempDir, "unity_refresh_result.json"), resolver.GetResultFilePath(UnityOperationKind.Refresh));
         Assert.Equal(Path.Combine(resolver.TempDir, "unity_refresh_result.json"), resolver.GetResultFilePath(UnityOperationKind.Recompile));
@@ -2142,17 +2166,17 @@ public class UnityProcessManagerTests
             var pm = new UnityProcessManager(tempProject, NullLogger<UnityProcessManager>.Instance);
 
             await File.WriteAllTextAsync(pm.PathResolver.TestRunningFile, "{\"operationId\":\"test\"}");
-            await File.WriteAllTextAsync(pm.PathResolver.PidFile, "12345");
+            await File.WriteAllTextAsync(pm.PathResolver.ProcessIdentityFile, "{\"ProcessId\":12345}");
             await File.WriteAllTextAsync(pm.PathResolver.PortFile, "50000");
 
             Assert.True(File.Exists(pm.PathResolver.TestRunningFile));
-            Assert.True(File.Exists(pm.PathResolver.PidFile));
+            Assert.True(File.Exists(pm.PathResolver.ProcessIdentityFile));
             Assert.True(File.Exists(pm.PathResolver.PortFile));
 
             pm.PurgeOperationState();
 
             Assert.False(File.Exists(pm.PathResolver.TestRunningFile), "TestRunningFile was not purged");
-            Assert.False(File.Exists(pm.PathResolver.PidFile), "PidFile was not purged");
+            Assert.False(File.Exists(pm.PathResolver.ProcessIdentityFile), "ProcessIdentityFile was not purged");
             Assert.False(File.Exists(pm.PathResolver.PortFile), "PortFile was not purged");
         }
         finally
@@ -2488,6 +2512,8 @@ public class UnityProcessManagerTests
             return running;
         }
 
+        public override bool IsUnityRunning() => Volatile.Read(ref _running) != 0;
+
         public override string GetUnityMode(int? pid = null) => "Batchmode";
 
         public override Task<string?> ProbeSocketCommandAsync(
@@ -2698,7 +2724,7 @@ public class UnityProcessManagerTests
     }
 
     [Fact]
-    public async Task EnsureUnityRunningAsync_WhenLeftoverPidFileExists_OverwritesWithoutKillingStartedProcess()
+    public async Task EnsureUnityRunningAsync_DeletesStalePortFileAndOverwritesIdentityFile()
     {
         string projectRoot = Path.Combine(
             Path.GetTempPath(),
@@ -2709,14 +2735,16 @@ public class UnityProcessManagerTests
         try
         {
             var resolver = new UnityPathResolver(projectRoot);
-            FileIoRetryHelper.WriteTextAtomically(resolver.PidFile, "11111");
-            FileIoRetryHelper.WriteTextAtomically(resolver.PidFile, "22222");
-            Assert.Equal("22222", File.ReadAllText(resolver.PidFile));
-            byte[] writtenBytes = File.ReadAllBytes(resolver.PidFile);
+            File.WriteAllText(resolver.PortFile, "55555");
+            FileIoRetryHelper.WriteTextAtomically(resolver.ProcessIdentityFile, "{\"ProcessId\":11111}");
+            FileIoRetryHelper.WriteTextAtomically(resolver.ProcessIdentityFile, "{\"ProcessId\":22222}");
+            Assert.Equal("{\"ProcessId\":22222}", File.ReadAllText(resolver.ProcessIdentityFile));
+            byte[] writtenBytes = File.ReadAllBytes(resolver.ProcessIdentityFile);
             Assert.False(writtenBytes.Length >= 3 && writtenBytes[0] == 0xEF && writtenBytes[1] == 0xBB && writtenBytes[2] == 0xBF);
 
             var dummyProc = StartDummyProcess();
             dummyPid = dummyProc.Id;
+            bool portFileExistedAtLaunch = true;
             using var cts = new CancellationTokenSource();
             var manager = new UnityProcessManager(
                 resolver,
@@ -2726,8 +2754,9 @@ public class UnityProcessManagerTests
             {
                 ProcessStarter = _ =>
                 {
-                    // Simulate a leftover PidFile that could not be removed before launch.
-                    File.WriteAllText(resolver.PidFile, "99999");
+                    portFileExistedAtLaunch = File.Exists(resolver.PortFile);
+                    // Simulate a leftover identity file that could not be removed before launch.
+                    File.WriteAllText(resolver.ProcessIdentityFile, "{\"ProcessId\":99999}");
                     cts.Cancel();
                     return dummyProc;
                 }
@@ -2735,13 +2764,13 @@ public class UnityProcessManagerTests
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => manager.EnsureUnityRunningAsync(cancellationToken: cts.Token));
 
+            Assert.False(portFileExistedAtLaunch);
             using (var liveProc = Process.GetProcessById(dummyPid))
             {
                 Assert.False(liveProc.HasExited);
             }
-            Assert.Equal(dummyPid.ToString(), File.ReadAllText(resolver.PidFile));
 
-            var store = new FileUnityProcessIdentityStore(resolver.PidFile);
+            var store = new FileUnityProcessIdentityStore(resolver.ProcessIdentityFile);
             Assert.True(store.TryRead(out var identity));
             Assert.Equal(dummyPid, identity.ProcessId);
         }

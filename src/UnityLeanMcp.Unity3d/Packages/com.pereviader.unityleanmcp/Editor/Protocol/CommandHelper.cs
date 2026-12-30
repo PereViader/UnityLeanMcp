@@ -82,6 +82,12 @@ namespace UnityLeanMcp
                 }
             }
 
+            if (handler.IsMutating && !isSameOperationRetry && EditorWakeUpScheduler.IsTestRunnerCleanupDraining)
+            {
+                writer.WriteLine("BUSY test");
+                return false;
+            }
+
             if (!isSameOperationRetry && handler.RequiresCompilationSettled)
             {
                 if (UnityLeanMcpCompilationTracker.IsCompiling ||

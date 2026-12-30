@@ -10,7 +10,7 @@ public class UnityPathResolver : IUnityPathResolver
     public string CompilationErrorsFile => Path.Combine(TempDir, IpcFileNames.CompilationErrors);
     public string PortFile => Path.Combine(TempDir, IpcFileNames.Port);
     public string LogFile => Path.Combine(TempDir, "unity_background_log.txt");
-    public string PidFile => Path.Combine(TempDir, "unity_lean_mcp_process.pid");
+    public string ProcessIdentityFile => Path.Combine(TempDir, "unity_lean_mcp_process.json");
     public string StartupLockFile => Path.Combine(TempDir, "unity_lean_mcp_startup.lock");
     public string TestRunningFile => Path.Combine(TempDir, IpcFileNames.TestRunning);
     public string GetResultFilePath(UnityOperationKind kind, string? operationId = null) => kind switch

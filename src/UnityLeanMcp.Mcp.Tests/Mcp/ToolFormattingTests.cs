@@ -27,7 +27,7 @@ public sealed class ToolFormattingTests
             };
             int testPid = Environment.ProcessId;
 
-            string identityFile = realPm.PathResolver.PidFile + ".identity.json";
+            string identityFile = realPm.PathResolver.ProcessIdentityFile;
             File.WriteAllText(identityFile, JsonSerializer.Serialize(new
             {
                 ProcessId = testPid,

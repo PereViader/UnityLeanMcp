@@ -10,6 +10,7 @@ public interface IUnityProcessManager
     IUnityPathResolver PathResolver { get; }
     IUnityExecutableLocator ExecutableLocator { get; }
     bool IsUnityRunning(out int? processId);
+    bool IsUnityRunning() => IsUnityRunning(out _);
     string GetUnityMode(int? pid = null);
     int ReadPortFile();
     void InvalidatePortCache(int failedPort = 0);

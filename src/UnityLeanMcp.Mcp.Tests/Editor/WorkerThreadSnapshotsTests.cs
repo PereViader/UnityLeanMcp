@@ -8,15 +8,13 @@ namespace UnityLeanMcp.Mcp.Tests;
 public class WorkerThreadSnapshotsTests
 {
     [Fact]
-    public void ReadsOperationResultAndPreservesEscapedPayload()
+    public void ReadsTestRunStateRunId()
     {
-        string path = CreateTempFile("{\"operationId\":\"op-2\",\"success\":true,\"payload\":\"line 1\\nline 2\\\\path\",\"failedTests\":[{\"message\":\"ignored\"}]}");
+        string path = CreateTempFile("{\"runId\":\"run-42\",\"status\":\"Running\"}");
         try
         {
-            Assert.True(WorkerThreadSnapshots.TryReadOperationResult(path, out var snapshot));
-            Assert.Equal("op-2", snapshot.OperationId);
-            Assert.True(snapshot.Success);
-            Assert.Equal("line 1\nline 2\\path", snapshot.Payload);
+            Assert.True(WorkerThreadSnapshots.TryReadTestRunState(path, out var snapshot));
+            Assert.Equal("run-42", snapshot.RunId);
         }
         finally
         {
@@ -25,73 +23,12 @@ public class WorkerThreadSnapshotsTests
     }
 
     [Fact]
-    public void ReadsInterruptedTestResultFromResultState()
+    public void RejectsTestRunStateMissingRunId()
     {
-        string path = CreateTempFile("{\"runId\":\"run-1\",\"success\":false,\"resultState\":\"Interrupted\",\"message\":\"reloaded\",\"failCount\":2,\"passCount\":3,\"skipCount\":1}");
+        string path = CreateTempFile("{\"status\":\"Running\"}");
         try
         {
-            Assert.True(WorkerThreadSnapshots.TryReadOperationResult(path, out var snapshot));
-            Assert.Equal("run-1", snapshot.OperationId);
-            Assert.True(snapshot.Interrupted);
-            Assert.Equal(2, snapshot.FailCount);
-            Assert.Equal(3, snapshot.PassCount);
-            Assert.Equal(1, snapshot.SkipCount);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public void ReadsInterruptedEvalResultWithCancelledStatus()
-    {
-        string path = CreateTempFile("{\"operationId\":\"eval-1\",\"success\":false,\"interrupted\":true,\"resultState\":\"Cancelled\",\"message\":\"Operation was cancelled\"}");
-        try
-        {
-            Assert.True(WorkerThreadSnapshots.TryReadOperationResult(path, out var snapshot));
-            Assert.Equal("eval-1", snapshot.OperationId);
-            Assert.False(snapshot.Success);
-            Assert.True(snapshot.Interrupted);
-            Assert.Equal("Cancelled", snapshot.ResultState);
-            Assert.Equal("Operation was cancelled", snapshot.Message);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public void ReadsInterruptedOperationResult()
-    {
-        string path = CreateTempFile("{\"operationId\":\"operation-1\",\"success\":false,\"interrupted\":true,\"resultState\":\"Interrupted\",\"message\":\"Domain reload during operation\"}");
-        try
-        {
-            Assert.True(WorkerThreadSnapshots.TryReadOperationResult(path, out var snapshot));
-            Assert.Equal("operation-1", snapshot.OperationId);
-            Assert.False(snapshot.Success);
-            Assert.True(snapshot.Interrupted);
-            Assert.Equal("Interrupted", snapshot.ResultState);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public void ReadsSuccessfulOperationResultWithoutInterrupted()
-    {
-        string path = CreateTempFile("{\"operationId\":\"operation-2\",\"success\":true,\"interrupted\":false,\"resultState\":\"Success\",\"payload\":\"done\"}");
-        try
-        {
-            Assert.True(WorkerThreadSnapshots.TryReadOperationResult(path, out var snapshot));
-            Assert.Equal("operation-2", snapshot.OperationId);
-            Assert.True(snapshot.Success);
-            Assert.False(snapshot.Interrupted);
-            Assert.Equal("Success", snapshot.ResultState);
-            Assert.Equal("done", snapshot.Payload);
+            Assert.False(WorkerThreadSnapshots.TryReadTestRunState(path, out _));
         }
         finally
         {
@@ -102,15 +39,22 @@ public class WorkerThreadSnapshotsTests
     [Fact]
     public void RejectsMalformedJsonWithoutLoggingThroughUnity()
     {
-        string path = CreateTempFile("{\"operationId\":");
+        string path = CreateTempFile("{\"runId\":");
         try
         {
-            Assert.False(WorkerThreadSnapshots.TryReadOperationResult(path, out _));
+            Assert.False(WorkerThreadSnapshots.TryReadTestRunState(path, out _));
         }
         finally
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void ReadFileWithRetry_MissingFileReturnsNull()
+    {
+        string missingPath = Path.Combine(Path.GetTempPath(), "unity_worker_missing_" + Guid.NewGuid().ToString("N") + ".json");
+        Assert.Null(WorkerThreadSnapshots.ReadFileWithRetry(missingPath));
     }
 
     private static string CreateTempFile(string content)

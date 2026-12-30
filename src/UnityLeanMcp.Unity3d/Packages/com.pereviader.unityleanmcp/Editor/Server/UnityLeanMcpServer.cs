@@ -4,7 +4,6 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using UnityEditor;
@@ -18,8 +17,6 @@ namespace UnityLeanMcp
     public static class UnityLeanMcpServer
     {
         private const int AnyAvailablePort = PortFileStore.AnyAvailablePort;
-        internal const string ActivePortSessionKey = PortFileStore.ActivePortSessionKey;
-        private static volatile int s_PreferredPort = AnyAvailablePort;
 
         private static TcpListener _tcpListener;
         private static Thread _serverThread;
@@ -83,8 +80,6 @@ namespace UnityLeanMcp
                 UnityCommandGate.InitializeMainThread();
                 EditorWakeUpScheduler.EnsureInitialized();
 
-                s_PreferredPort = PortFileStore.LoadPreferredPort();
-
                 // Register callbacks for tests
                 RunTestsHandler.RegisterCallbacks();
 
@@ -111,18 +106,24 @@ namespace UnityLeanMcp
             }
         }
 
-        private static void StartServer()
+        internal static void StartServer()
         {
             lock (s_ServerLifecycleLock)
             {
                 if (_isRunning)
                     return;
 
+                TcpListener listener = CreateStartedListener();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+                _tcpListener = listener;
                 _isRunning = true;
                 _shutdownRequested = false;
                 _isReloading = false;
                 s_ShutdownEvent.Reset();
-                _serverThread = new Thread(ServerLoop)
+
+                bool portWritten = PortFileStore.Write(port);
+                _serverThread = new Thread(() => ServerLoop(listener, port, portWritten))
                 {
                     IsBackground = true,
                     Name = "UnityLeanMcpServerThread"
@@ -205,51 +206,23 @@ namespace UnityLeanMcp
 
             // This runs only after the server thread has exited, preventing
             // a racing startup path from recreating the endpoint metadata.
-            if (!_isReloading)
-            {
-                DeletePortFile();
-                s_PreferredPort = AnyAvailablePort;
-                PortFileStore.ClearPreferredPort();
-            }
+            DeletePortFile();
 
             WorkerDiagnosticsLogger.Info(UnityLeanMcpPaths.LogFile, "Socket server stopped.");
         }
 
-        private static void ServerLoop()
+        private static void ServerLoop(TcpListener listener, int port, bool portWritten)
         {
-            TcpListener listener = null;
             try
             {
-                int previousPreferredPort = s_PreferredPort;
-                int stickyPort = previousPreferredPort > AnyAvailablePort ? previousPreferredPort : PortFileStore.Read();
-                if (IsShuttingDown())
+                if (!portWritten)
                 {
-                    return;
-                }
-
-                listener = CreateStartedListener(stickyPort);
-                lock (s_ServerLifecycleLock)
-                {
-                    if (IsShuttingDown())
+                    while (!IsShuttingDown() && !PortFileStore.Write(port))
                     {
-                        return;
-                    }
-
-                    _tcpListener = listener;
-                }
-
-                int port = ((IPEndPoint) listener.LocalEndpoint).Port;
-                s_PreferredPort = port;
-                if (port != previousPreferredPort)
-                {
-                    UnityLeanMcpDispatcher.Enqueue(() => PortFileStore.SavePreferredPort(port));
-                }
-
-                while (!IsShuttingDown() && !PortFileStore.Write(port))
-                {
-                    if (s_ShutdownEvent.WaitOne(100))
-                    {
-                        break;
+                        if (s_ShutdownEvent.WaitOne(100))
+                        {
+                            break;
+                        }
                     }
                 }
                 if (IsShuttingDown()) return;
@@ -358,7 +331,7 @@ namespace UnityLeanMcp
                     _isRunning = false;
                 }
 
-                if (!_isReloading && !_shutdownRequested)
+                if (!_shutdownRequested)
                 {
                     DeletePortFile();
                 }
@@ -368,34 +341,11 @@ namespace UnityLeanMcp
             }
         }
 
-        private static TcpListener CreateStartedListener(int preferredPort)
+        private static TcpListener CreateStartedListener()
         {
-            if(preferredPort > AnyAvailablePort)
-            {
-                try
-                {
-                    return CreateStartedListenerForPort(preferredPort);
-                }
-                catch(SocketException e)
-                {
-                    WorkerDiagnosticsLogger.Warning(
-                        UnityLeanMcpPaths.LogFile,
-                        $"Sticky port {preferredPort} is unavailable ({e.SocketErrorCode}); selecting a new port.");
-                }
-            }
-
-            return CreateStartedListenerForPort(AnyAvailablePort);
-        }
-
-        private static TcpListener CreateStartedListenerForPort(int port)
-        {
-            var listener = new TcpListener(IPAddress.Loopback, port);
+            var listener = new TcpListener(IPAddress.Loopback, AnyAvailablePort);
             try
             {
-                if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                {
-                    listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                }
                 listener.Start();
                 return listener;
             }
@@ -464,15 +414,27 @@ namespace UnityLeanMcp
 
                 if (isPlayingOrChanging)
                 {
+                    if (handler.ShouldSkipInPlayMode(payload))
+                    {
+                        if (EditorApplication.isPlaying && EditorApplication.isPlayingOrWillChangePlaymode)
+                        {
+                            writer.WriteLine("PLAYMODE");
+                            return;
+                        }
+
+                        writer.WriteLine("BUSY playmode");
+                        return;
+                    }
+
                     // This command has not been accepted. Do not retain an action across
                     // exit: its domain may disappear, or the caller may cancel meanwhile.
                     // A live caller reissues the same ID after the transition settles.
-                    writer.WriteLine("BUSY playmode");
-                    writer.Flush();
                     IsPlayModeActive = false;
                     IsPlayModeChanging = true;
                     EditorApplication.isPlaying = false;
                     ReconcilePlayModeState();
+                    writer.WriteLine("BUSY playmode");
+                    writer.Flush();
                     return;
                 }
             }
@@ -511,7 +473,7 @@ namespace UnityLeanMcp
 
                     if (!ProjectCommandEnvelope.TryDecode(line, UnityLeanMcpPaths.ProjectRoot, out line))
                     {
-                        writer.WriteLine("ERROR: Unity project identity mismatch or missing project envelope");
+                        writer.WriteLine("PROJECT_MISMATCH");
                         return;
                     }
 

@@ -1007,37 +1007,119 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Equal(payload, File.ReadAllText(UnityLeanMcpPaths.RefreshResultFile));
     }
 
-    [Theory]
-    [InlineData(typeof(IOException))]
-    [InlineData(typeof(FileNotFoundException))]
-    [InlineData(typeof(UnauthorizedAccessException))]
-    public void PollRefreshHandler_WhenDiagnosticsFileThrowsContentionException_ReturnsCompiling(Type exceptionType)
+    [Fact]
+    public void PollRefreshAndPollHelper_WhenGateOwnedWithInterruptedStatus_DoNotFabricateInterruptionBeforeResultFileExists()
     {
-        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = true;
-        string diagnosticsPath = UnityLeanMcpPaths.DiagnosticsFile;
-        Directory.CreateDirectory(Path.GetDirectoryName(diagnosticsPath)!);
-        File.WriteAllText(diagnosticsPath, "Assets/Broken.cs(1,1): error CS1002: ; expected");
+        string opId = "op-interrupted-pending";
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Refresh, opId, OperationStatus.Interrupted, out _));
 
-        var handler = new PollRefreshHandler();
-
-        // Without contention, non-empty diagnostics file returns COMPILATION_ERROR
-        PollRefreshHandler.DiagnosticsFileLengthProvider = null!;
-        using (var okStream = new MemoryStream())
-        using (var okWriter = new StreamWriter(okStream) { AutoFlush = true })
+        var refreshPoll = new PollRefreshHandler();
+        using (var s = new MemoryStream())
+        using (var w = new StreamWriter(s) { AutoFlush = true })
         {
-            handler.Handle("", okWriter);
-            Assert.Equal("COMPILATION_ERROR", System.Text.Encoding.UTF8.GetString(okStream.ToArray()).Trim());
+            refreshPoll.Handle(opId, w);
+            Assert.Equal("COMPILING", System.Text.Encoding.UTF8.GetString(s.ToArray()).Trim());
         }
 
-        // With transient file contention / deletion race on FileInfo.Length, returns COMPILING instead of throwing
-        PollRefreshHandler.DiagnosticsFileLengthProvider = _ =>
-            throw (Exception)Activator.CreateInstance(exceptionType, "Simulated diagnostics file contention")!;
-
-        using (var contendedStream = new MemoryStream())
-        using (var contendedWriter = new StreamWriter(contendedStream) { AutoFlush = true })
+        // Write the correlated result file -> returns DONE immediately
+        string refreshPath = UnityLeanMcpPaths.GetRefreshResultFile(opId);
+        File.WriteAllText(refreshPath, "{\"operationId\":\"" + opId + "\",\"success\":false,\"interrupted\":true}");
+        using (var s = new MemoryStream())
+        using (var w = new StreamWriter(s) { AutoFlush = true })
         {
-            handler.Handle("", contendedWriter);
-            Assert.Equal("COMPILING", System.Text.Encoding.UTF8.GetString(contendedStream.ToArray()).Trim());
+            refreshPoll.Handle(opId, w);
+            Assert.Equal("DONE", System.Text.Encoding.UTF8.GetString(s.ToArray()).Trim());
+        }
+
+        UnityCommandGate.ForceReset();
+
+        string evalOpId = "eval-interrupted-pending";
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Eval, evalOpId, OperationStatus.Interrupted, out _));
+        var evalPoll = new PollEvalHandler();
+        using (var s = new MemoryStream())
+        using (var w = new StreamWriter(s) { AutoFlush = true })
+        {
+            evalPoll.Handle(evalOpId, w);
+            Assert.Equal("RUNNING", System.Text.Encoding.UTF8.GetString(s.ToArray()).Trim());
+        }
+
+        string evalPath = UnityLeanMcpPaths.GetEvalResultFile(evalOpId);
+        File.WriteAllText(evalPath, "{\"operationId\":\"" + evalOpId + "\",\"success\":false,\"interrupted\":true}");
+        using (var s = new MemoryStream())
+        using (var w = new StreamWriter(s) { AutoFlush = true })
+        {
+            evalPoll.Handle(evalOpId, w);
+            Assert.Equal("DONE", System.Text.Encoding.UTF8.GetString(s.ToArray()).Trim());
+        }
+    }
+
+    [Fact]
+    public void PollRefreshHandler_WhenScriptCompilationFailed_ReturnsCompilationErrorWithoutDiagnosticsFileStat()
+    {
+        UnityLeanMcpCompilationTracker.ScriptCompilationFailed = true;
+        var handler = new PollRefreshHandler();
+        using var stream = new MemoryStream();
+        using var writer = new StreamWriter(stream) { AutoFlush = true };
+        handler.Handle("", writer);
+        Assert.Equal("COMPILATION_ERROR", System.Text.Encoding.UTF8.GetString(stream.ToArray()).Trim());
+    }
+
+    [Fact]
+    public void ExecuteDispatchedCommand_RefreshWithSkipPlayMode_PreservesSteadyPlayModeAndReportsBusyWhileTransitioning()
+    {
+        var handler = new RefreshHandler();
+        bool originalPlaying = EditorApplication.isPlaying;
+        bool originalWillChange = EditorApplication.isPlayingOrWillChangePlaymode;
+
+        try
+        {
+            // Steady-state PlayMode: returns PLAYMODE and leaves isPlaying == true
+            EditorApplication.isPlaying = true;
+            EditorApplication.isPlayingOrWillChangePlaymode = true;
+            using (var s = new MemoryStream())
+            using (var w = new StreamWriter(s) { AutoFlush = true })
+            {
+                UnityLeanMcpServer.ExecuteDispatchedCommand(handler, "eval-refresh-1 SKIP_PLAYMODE", w, shutdownRequested: false, isReloading: false);
+                Assert.Equal("PLAYMODE", System.Text.Encoding.UTF8.GetString(s.ToArray()).Trim());
+                Assert.True(EditorApplication.isPlaying);
+            }
+
+            // Transitioning into/out of PlayMode: returns BUSY playmode without touching isPlaying
+            EditorApplication.isPlaying = false;
+            EditorApplication.isPlayingOrWillChangePlaymode = true;
+            using (var s = new MemoryStream())
+            using (var w = new StreamWriter(s) { AutoFlush = true })
+            {
+                UnityLeanMcpServer.ExecuteDispatchedCommand(handler, "eval-refresh-2 SKIP_PLAYMODE", w, shutdownRequested: false, isReloading: false);
+                Assert.Equal("BUSY playmode", System.Text.Encoding.UTF8.GetString(s.ToArray()).Trim());
+                Assert.False(EditorApplication.isPlaying);
+            }
+        }
+        finally
+        {
+            EditorApplication.isPlaying = originalPlaying;
+            EditorApplication.isPlayingOrWillChangePlaymode = originalWillChange;
+        }
+    }
+
+    [Fact]
+    public void PollRefreshHandler_ForeignActiveOp_IncludesOperationId()
+    {
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Eval, "eval-owner-42", OperationStatus.Executing, out _));
+        var handler = new PollRefreshHandler();
+
+        using (var s = new MemoryStream())
+        using (var w = new StreamWriter(s) { AutoFlush = true })
+        {
+            handler.Handle("", w);
+            Assert.Equal("BUSY eval eval-owner-42", System.Text.Encoding.UTF8.GetString(s.ToArray()).Trim());
+        }
+
+        using (var s = new MemoryStream())
+        using (var w = new StreamWriter(s) { AutoFlush = true })
+        {
+            handler.Handle("refresh-waiter", w);
+            Assert.Equal("BUSY eval eval-owner-42", System.Text.Encoding.UTF8.GetString(s.ToArray()).Trim());
         }
     }
 
@@ -1318,48 +1400,24 @@ public sealed class CommandGatePublicationTests : IDisposable
     [Theory]
     [InlineData(true, "NO_OPERATION")]
     [InlineData(false, "NOT_CANCELABLE")]
-    public void CancelOperationHandler_WhenActiveOperationFinishesDuringCancelCall_RechecksTerminalInterruptedResult(
+    public void CancelOperationHandler_WhenActiveOperationFinishesDuringCancelCall_ReturnsHookResult(
         bool returnNotFound,
-        string expectedWhenNotInterrupted)
+        string expectedResponse)
     {
         var registryReturn = returnNotFound ? OperationCancelResult.NotFound : OperationCancelResult.NotCancelable;
         var handler = new CancelOperationHandler();
 
-        // Case 1: Operation finishes as Cancelled during the race window -> returns CANCELLED
-        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, "op-race-cancelled", OperationStatus.Running, out _));
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, "op-race-finish", OperationStatus.Running, out _));
         CancelOperationHandler.CancelRouteHook = (_, id) =>
         {
-            File.WriteAllText(
-                UnityLeanMcpPaths.GetTestResultsFile(id),
-                "{\"runId\":\"" + id + "\",\"success\":false,\"resultState\":\"Cancelled\"}");
             UnityCommandGate.Complete(id);
             return registryReturn;
         };
 
-        using (var stream = new MemoryStream())
-        using (var writer = new StreamWriter(stream) { AutoFlush = true })
-        {
-            handler.Handle("op-race-cancelled", writer);
-            Assert.Equal("CANCELLED", System.Text.Encoding.UTF8.GetString(stream.ToArray()).Trim());
-        }
-
-        // Case 2: Operation finishes as Passed (not interrupted/cancelled) during the race window -> returns expectedWhenNotInterrupted
-        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, "op-race-passed", OperationStatus.Running, out _));
-        CancelOperationHandler.CancelRouteHook = (_, id) =>
-        {
-            File.WriteAllText(
-                UnityLeanMcpPaths.GetTestResultsFile(id),
-                "{\"runId\":\"" + id + "\",\"success\":true,\"resultState\":\"Passed\"}");
-            UnityCommandGate.Complete(id);
-            return registryReturn;
-        };
-
-        using (var stream = new MemoryStream())
-        using (var writer = new StreamWriter(stream) { AutoFlush = true })
-        {
-            handler.Handle("op-race-passed", writer);
-            Assert.Equal(expectedWhenNotInterrupted, System.Text.Encoding.UTF8.GetString(stream.ToArray()).Trim());
-        }
+        using var stream = new MemoryStream();
+        using var writer = new StreamWriter(stream) { AutoFlush = true };
+        handler.Handle("op-race-finish", writer);
+        Assert.Equal(expectedResponse, System.Text.Encoding.UTF8.GetString(stream.ToArray()).Trim());
     }
 
     [Fact]
@@ -1463,33 +1521,10 @@ public sealed class CommandGatePublicationTests : IDisposable
     }
 
     [Fact]
-    public void RunTestsHandler_CancelActiveTestRun_UsesWorkerSnapshotAndChecksTerminalStatus()
+    public void RunTestsHandler_CancelActiveTestRun_WhenNoActiveRun_ReturnsNotFound()
     {
         RunTestsHandler.ClearCachedRunState();
-
-        // Passed result -> NotFound (must not falsely report Cancelled)
-        File.WriteAllText(
-            UnityLeanMcpPaths.GetTestResultsFile("op-passed"),
-            "{\"runId\":\"op-passed\",\"success\":true,\"resultState\":\"Passed\"}");
-        Assert.Equal(OperationCancelResult.NotFound, RunTestsHandler.CancelActiveTestRun("op-passed"));
-
-        // Failed result -> NotFound (must not falsely report Cancelled)
-        File.WriteAllText(
-            UnityLeanMcpPaths.GetTestResultsFile("op-failed"),
-            "{\"runId\":\"op-failed\",\"success\":false,\"resultState\":\"Failed\"}");
-        Assert.Equal(OperationCancelResult.NotFound, RunTestsHandler.CancelActiveTestRun("op-failed"));
-
-        // Cancelled result -> Cancelled
-        File.WriteAllText(
-            UnityLeanMcpPaths.GetTestResultsFile("op-cancelled"),
-            "{\"runId\":\"op-cancelled\",\"success\":false,\"resultState\":\"Cancelled\"}");
-        Assert.Equal(OperationCancelResult.Cancelled, RunTestsHandler.CancelActiveTestRun("op-cancelled"));
-
-        // Interrupted result -> Cancelled
-        File.WriteAllText(
-            UnityLeanMcpPaths.GetTestResultsFile("op-interrupted"),
-            "{\"runId\":\"op-interrupted\",\"success\":false,\"resultState\":\"Interrupted\"}");
-        Assert.Equal(OperationCancelResult.Cancelled, RunTestsHandler.CancelActiveTestRun("op-interrupted"));
+        Assert.Equal(OperationCancelResult.NotFound, RunTestsHandler.CancelActiveTestRun("op-missing"));
     }
 
     [Fact]
@@ -2558,7 +2593,6 @@ public sealed class CommandGatePublicationTests : IDisposable
         CancelOperationHandler.CancelRouteHook = null;
         UnityCommandGate.WriteAtomicHook = null;
         UnityLeanMcpDispatcher.Clear();
-        PollRefreshHandler.DiagnosticsFileLengthProvider = null!;
         UnityLeanMcpServer.IsPlayModeActive = false;
         UnityLeanMcpServer.IsPlayModeChanging = false;
         UnityLeanMcpCompilationTracker.IsCompiling = false;

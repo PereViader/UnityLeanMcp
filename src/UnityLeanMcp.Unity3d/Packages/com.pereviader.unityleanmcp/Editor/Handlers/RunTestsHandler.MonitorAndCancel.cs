@@ -395,9 +395,7 @@ namespace UnityLeanMcp
 
             if (operation == null && runningState == null)
             {
-                return CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, operationId)
-                    ? OperationCancelResult.Cancelled
-                    : OperationCancelResult.NotFound;
+                return OperationCancelResult.NotFound;
             }
 
             string ownerId = operation != null ? operation.OperationId : runningState?.RunId;
@@ -409,9 +407,9 @@ namespace UnityLeanMcp
 
             // Perform all Unity API and state-transition work on the main thread via the dispatcher.
             UnityLeanMcpDispatcher.Enqueue(() => CancelActiveTestRunOnMainThread(operationId));
-            return CancelOperationHandler.IsTerminalInterruptedResult(OperationKinds.Test, operationId)
-                ? OperationCancelResult.Cancelled
-                : OperationCancelResult.Cancelling;
+            return UnityCommandGate.IsOwnedBy(operationId, OperationKinds.Test)
+                ? OperationCancelResult.Cancelling
+                : OperationCancelResult.Cancelled;
         }
 
         internal static bool IsCancellationRequested(string runId)

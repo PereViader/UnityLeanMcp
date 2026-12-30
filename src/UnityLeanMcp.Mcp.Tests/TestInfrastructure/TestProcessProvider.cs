@@ -32,9 +32,8 @@ internal static class TestProcessProvider
             ProjectRoot = Path.GetFullPath(projectRoot)
         };
 
-        string pidFile = Path.Combine(projectRoot, "Temp", "unity_lean_mcp_process.pid");
-        File.WriteAllText(pidFile, process.Id.ToString());
-        File.WriteAllText(pidFile + ".identity.json", JsonSerializer.Serialize(identity));
+        string identityFile = Path.Combine(projectRoot, "Temp", "unity_lean_mcp_process.json");
+        File.WriteAllText(identityFile, JsonSerializer.Serialize(identity));
     }
 
     public static bool TryGetRefreshOperationId(string command, out string operationId)

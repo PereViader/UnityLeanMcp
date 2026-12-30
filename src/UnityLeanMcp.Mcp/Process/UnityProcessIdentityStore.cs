@@ -37,14 +37,14 @@ internal sealed class FileUnityProcessIdentityStore : IUnityProcessIdentityStore
 
     public string FilePath { get; }
 
-    public FileUnityProcessIdentityStore(string pidFilePath)
+    public FileUnityProcessIdentityStore(string identityFilePath)
     {
-        if (string.IsNullOrWhiteSpace(pidFilePath))
+        if (string.IsNullOrWhiteSpace(identityFilePath))
         {
-            throw new ArgumentException("The PID file path is required.", nameof(pidFilePath));
+            throw new ArgumentException("The process identity file path is required.", nameof(identityFilePath));
         }
 
-        FilePath = pidFilePath + ".identity.json";
+        FilePath = identityFilePath;
     }
 
     public bool TryRead(out UnityProcessIdentityRecord identity)

@@ -91,7 +91,7 @@ public class LifecycleAndCompilationTests
                 $"EVAL {opId} await System.Threading.Tasks.Task.Delay(System.Threading.Timeout.Infinite, cancellationToken); return 1;");
             accepted = acknowledgement == "RUNNING";
             Assert.Equal("RUNNING", acknowledgement);
-            Assert.Equal("BUSY eval", await transport.SendCommandAsync(pm.ReadPortFile(), _fixture.UnityRoot, "POLL_REFRESH"));
+            Assert.Equal($"BUSY eval {opId}", await transport.SendCommandAsync(pm.ReadPortFile(), _fixture.UnityRoot, "POLL_REFRESH"));
         }
         finally
         {
@@ -137,7 +137,7 @@ public class LifecycleAndCompilationTests
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 await writer.WriteLineAsync(UnityLeanMcp.ProjectCommandEnvelope.Encode(_fixture.UnityRoot, $"POLL_EVAL {opId}"));
                 string? pollStatus = await reader.ReadLineAsync();
-                Assert.True(pollStatus == "RUNNING" || pollStatus == "SUCCESS worker result");
+                Assert.True(pollStatus == "RUNNING" || pollStatus == "DONE");
             }
 
             var deadline = DateTime.UtcNow.AddSeconds(5);
@@ -152,12 +152,18 @@ public class LifecycleAndCompilationTests
                     using var reader = new StreamReader(stream, Encoding.UTF8);
                     await writer.WriteLineAsync(UnityLeanMcp.ProjectCommandEnvelope.Encode(_fixture.UnityRoot, $"POLL_EVAL {opId}"));
                     finalResult = await reader.ReadLineAsync();
-                    if (finalResult == "SUCCESS worker result")
+                    if (finalResult == "DONE")
                         break;
                 }
                 await Task.Delay(100);
             }
-            Assert.Equal("SUCCESS worker result", finalResult);
+            Assert.Equal("DONE", finalResult);
+            Assert.True(File.Exists(resultFile));
+            var evalResult = System.Text.Json.JsonSerializer.Deserialize<UnityEvalResult>(File.ReadAllText(resultFile));
+            Assert.NotNull(evalResult);
+            Assert.True(evalResult!.Success);
+            Assert.Equal(opId, evalResult.OperationId);
+            Assert.Contains("worker result", evalResult.Payload);
         }
         finally
         {

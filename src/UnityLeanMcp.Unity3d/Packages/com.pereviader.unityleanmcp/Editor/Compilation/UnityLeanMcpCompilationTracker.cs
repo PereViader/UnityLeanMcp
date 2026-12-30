@@ -674,25 +674,6 @@ namespace UnityLeanMcp
             s_SettledUpdateCount = 0;
         }
 
-        internal static bool TryReadRefreshResultThreadSafe(string operationId, out WorkerRefreshResultSnapshot result)
-        {
-            if (!UnityLeanMcpPaths.IsValidOperationId(operationId))
-            {
-                result = null;
-                return false;
-            }
-
-            string path = UnityLeanMcpPaths.GetRefreshResultFile(operationId);
-            if (WorkerThreadSnapshots.TryReadRefreshResult(path, out var persisted) && persisted.OperationId == operationId)
-            {
-                result = persisted;
-                return true;
-            }
-
-            result = null;
-            return false;
-        }
-
         internal static void WriteInterruptedRefreshResult(string operationId, string message)
         {
             var result = new UnityRefreshResult
