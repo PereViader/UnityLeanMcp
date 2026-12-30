@@ -73,7 +73,6 @@ namespace UnityLeanMcp
         internal static bool IsPathRootedCrossPlatform(string path)
         {
             if (string.IsNullOrWhiteSpace(path)) return false;
-            if (Path.IsPathRooted(path)) return true;
             if (path[0] == '/' || path[0] == '\\') return true;
             if (path.Length >= 2 && IsAsciiLetter(path[0]) && path[1] == ':')
             {
