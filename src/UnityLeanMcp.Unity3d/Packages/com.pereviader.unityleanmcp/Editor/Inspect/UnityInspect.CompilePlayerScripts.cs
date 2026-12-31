@@ -1,0 +1,390 @@
+#nullable disable
+#pragma warning disable CS0618
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Threading;
+using UnityEditor;
+using UnityEditor.Build.Player;
+using UnityEditor.Compilation;
+using UnityEngine;
+
+namespace UnityLeanMcp
+{
+    public static partial class Inspect
+    {
+        private const int DefaultCompilePlayerScriptsMaxWarnings = 10;
+
+        /// <summary>
+        /// Runs a dry player-script compilation via <see cref="PlayerBuildInterface.CompilePlayerScripts"/>
+        /// into a temporary directory under <c>Temp/</c> without running a full player build, mutating
+        /// <see cref="EditorUserBuildSettings.activeBuildTarget"/>, or clearing the Console.
+        /// Catches <c>#if !UNITY_EDITOR</c> leaks, <c>UnityEditor</c> references in runtime assemblies,
+        /// and target-platform compilation errors while isolating <see cref="UnityLeanMcpCompilationTracker"/>.
+        /// </summary>
+        public static string CompilePlayerScripts(
+            string target = null,
+            int maxWarnings = DefaultCompilePlayerScriptsMaxWarnings,
+            CancellationToken cancellationToken = default)
+        {
+            int effectiveMaxWarnings = Math.Max(0, maxWarnings);
+
+            CancellationTokenSource linkedCts = null;
+            CancellationToken effectiveToken = CreateEffectiveOperationToken(cancellationToken, out linkedCts);
+            try
+            {
+                effectiveToken.ThrowIfCancellationRequested();
+
+                if (EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
+                {
+                    return "Cannot compile player scripts while the Editor is in PlayMode. Exit PlayMode first.";
+                }
+
+                if (EditorApplication.isCompiling)
+                {
+                    return "Cannot compile player scripts while Editor compilation is in progress.";
+                }
+
+                if (EditorUtility.scriptCompilationFailed)
+                {
+                    return "Cannot compile player scripts while Editor script compilation has errors. Fix Editor compilation errors first.";
+                }
+
+                if (!TryResolvePlayerBuildTarget(target, out BuildTarget buildTarget, out BuildTargetGroup buildTargetGroup, out string targetError))
+                {
+                    return targetError;
+                }
+
+                effectiveToken.ThrowIfCancellationRequested();
+
+                UnityLeanMcpPaths.EnsureInitialized();
+                string baseTempDir = !string.IsNullOrEmpty(UnityLeanMcpPaths.TempDir)
+                    ? UnityLeanMcpPaths.TempDir
+                    : Path.GetTempPath();
+                string tempOutputDir = Path.Combine(
+                    baseTempDir,
+                    "unity_player_compile_" + Guid.NewGuid().ToString("N"));
+
+                Directory.CreateDirectory(tempOutputDir);
+
+                object captureLock = new object();
+                var errors = new List<string>();
+                var warnings = new List<string>();
+                var seenDiagnostics = new HashSet<string>(StringComparer.Ordinal);
+
+                void AddDiagnostic(string formatted, bool isError)
+                {
+                    if (string.IsNullOrEmpty(formatted))
+                    {
+                        return;
+                    }
+
+                    lock (captureLock)
+                    {
+                        if (!seenDiagnostics.Add(formatted))
+                        {
+                            return;
+                        }
+
+                        if (isError)
+                        {
+                            errors.Add(formatted);
+                        }
+                        else
+                        {
+                            warnings.Add(formatted);
+                        }
+                    }
+                }
+
+                void OnAssemblyCompilationFinished(string assemblyPath, CompilerMessage[] messages)
+                {
+                    if (messages == null || messages.Length == 0)
+                    {
+                        return;
+                    }
+
+                    for (int i = 0; i < messages.Length; i++)
+                    {
+                        var msg = messages[i];
+                        if (msg.type == CompilerMessageType.Error || msg.type == CompilerMessageType.Warning)
+                        {
+                            bool isError = msg.type == CompilerMessageType.Error;
+                            string formatted = UnityLeanMcpCompilationTracker.FormatCompilerDiagnostic(
+                                msg.message,
+                                msg.file,
+                                msg.line,
+                                msg.column,
+                                isError);
+                            AddDiagnostic(formatted, isError);
+                        }
+                    }
+                }
+
+                void OnLogMessageReceived(string condition, string stackTrace, LogType type)
+                {
+                    if (type != LogType.Error &&
+                        type != LogType.Exception &&
+                        type != LogType.Assert &&
+                        type != LogType.Warning)
+                    {
+                        return;
+                    }
+
+                    if (condition != null && condition.StartsWith(InternalHarnessLogPrefix, StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    bool isError = type != LogType.Warning;
+                    string formatted = RefreshErrorLogCapture.FormatDiagnostic(condition, stackTrace, isError);
+                    AddDiagnostic(formatted, isError);
+                }
+
+                ScriptCompilationResult result = default;
+                Exception compileException = null;
+
+                try
+                {
+                    using (UnityLeanMcpCompilationTracker.BeginPlayerScriptCompilationIsolation())
+                    {
+                        CompilationPipeline.assemblyCompilationFinished += OnAssemblyCompilationFinished;
+                        Application.logMessageReceivedThreaded += OnLogMessageReceived;
+                        try
+                        {
+                            var settings = new ScriptCompilationSettings
+                            {
+                                target = buildTarget,
+                                group = buildTargetGroup,
+                                options = ScriptCompilationOptions.None
+                            };
+
+                            result = PlayerBuildInterface.CompilePlayerScripts(settings, tempOutputDir);
+                        }
+                        catch (Exception ex)
+                        {
+                            compileException = ex;
+                        }
+                        finally
+                        {
+                            CompilationPipeline.assemblyCompilationFinished -= OnAssemblyCompilationFinished;
+                            Application.logMessageReceivedThreaded -= OnLogMessageReceived;
+                        }
+                    }
+                }
+                finally
+                {
+                    TryDeleteTempOutputDirectory(tempOutputDir);
+                }
+
+                if (compileException != null)
+                {
+                    string exceptionMessage = string.IsNullOrWhiteSpace(compileException.Message)
+                        ? compileException.GetType().Name
+                        : $"{compileException.GetType().Name}: {compileException.Message}";
+                    AddDiagnostic($"error: {exceptionMessage}", isError: true);
+                }
+
+                int assemblyCount = result.assemblies != null ? result.assemblies.Count : 0;
+                bool failed = compileException != null || errors.Count > 0 || assemblyCount == 0;
+
+                if (failed && errors.Count == 0)
+                {
+                    errors.Add("UnityLeanMcp(1,1): error UC0002: Player script compilation produced no assemblies and no compiler diagnostics were captured.");
+                }
+
+                return FormatCompilePlayerScriptsReport(
+                    buildTarget,
+                    buildTargetGroup,
+                    failed,
+                    assemblyCount,
+                    errors,
+                    warnings,
+                    effectiveMaxWarnings);
+            }
+            finally
+            {
+                linkedCts?.Dispose();
+            }
+        }
+
+        internal static bool TryResolvePlayerBuildTarget(
+            string target,
+            out BuildTarget buildTarget,
+            out BuildTargetGroup buildTargetGroup,
+            out string error)
+        {
+            buildTarget = BuildTarget.NoTarget;
+            buildTargetGroup = BuildTargetGroup.Unknown;
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(target) ||
+                string.Equals(target.Trim(), "active", StringComparison.OrdinalIgnoreCase))
+            {
+                buildTarget = EditorUserBuildSettings.activeBuildTarget;
+            }
+            else
+            {
+                string trimmed = target.Trim();
+                if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ||
+                    !Enum.TryParse(trimmed, ignoreCase: true, out BuildTarget parsed) ||
+                    !Enum.IsDefined(typeof(BuildTarget), parsed))
+                {
+                    error = $"Invalid player build target '{trimmed}'. Specify \"active\" or a valid BuildTarget name (e.g., StandaloneWindows64, StandaloneOSX, StandaloneLinux64, Android, iOS, WebGL).";
+                    return false;
+                }
+
+                buildTarget = parsed;
+            }
+
+            if (buildTarget == BuildTarget.NoTarget)
+            {
+                error = "Cannot compile player scripts for BuildTarget.NoTarget.";
+                return false;
+            }
+
+            buildTargetGroup = BuildPipeline.GetBuildTargetGroup(buildTarget);
+            if (buildTargetGroup == BuildTargetGroup.Unknown)
+            {
+                error = $"Build target '{buildTarget}' maps to BuildTargetGroup.Unknown and cannot be compiled.";
+                return false;
+            }
+
+            if (!BuildPipeline.IsBuildTargetSupported(buildTargetGroup, buildTarget))
+            {
+                error = $"Build target '{buildTarget}' ({buildTargetGroup}) is not supported or its build module is not installed in this Unity Editor.";
+                return false;
+            }
+
+            return true;
+        }
+
+        private static string FormatCompilePlayerScriptsReport(
+            BuildTarget buildTarget,
+            BuildTargetGroup buildTargetGroup,
+            bool failed,
+            int assemblyCount,
+            List<string> errors,
+            List<string> warnings,
+            int maxWarnings)
+        {
+            var sb = new StringBuilder();
+
+            if (!failed)
+            {
+                string assemblyLabel = assemblyCount == 1 ? "assembly" : "assemblies";
+                if (warnings.Count > 0)
+                {
+                    string warningLabel = warnings.Count == 1 ? "warning" : "warnings";
+                    sb.AppendLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Player script compilation succeeded for {0} ({1}): {2} {3} compiled, {4} {5}.",
+                        buildTarget,
+                        buildTargetGroup,
+                        assemblyCount,
+                        assemblyLabel,
+                        warnings.Count,
+                        warningLabel));
+                }
+                else
+                {
+                    sb.AppendLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Player script compilation succeeded for {0} ({1}): {2} {3} compiled.",
+                        buildTarget,
+                        buildTargetGroup,
+                        assemblyCount,
+                        assemblyLabel));
+                }
+            }
+            else
+            {
+                string errorLabel = errors.Count == 1 ? "error" : "errors";
+                if (warnings.Count > 0)
+                {
+                    string warningLabel = warnings.Count == 1 ? "warning" : "warnings";
+                    sb.AppendLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Player script compilation failed for {0} ({1}): {2} {3}, {4} {5}.",
+                        buildTarget,
+                        buildTargetGroup,
+                        errors.Count,
+                        errorLabel,
+                        warnings.Count,
+                        warningLabel));
+                }
+                else
+                {
+                    sb.AppendLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Player script compilation failed for {0} ({1}): {2} {3}.",
+                        buildTarget,
+                        buildTargetGroup,
+                        errors.Count,
+                        errorLabel));
+                }
+
+                sb.AppendLine("Errors:");
+                for (int i = 0; i < errors.Count; i++)
+                {
+                    sb.Append("- ").AppendLine(errors[i]);
+                }
+            }
+
+            if (warnings.Count > 0)
+            {
+                int warningsToReport = Math.Min(warnings.Count, maxWarnings);
+                if (warningsToReport > 0)
+                {
+                    if (failed)
+                    {
+                        sb.AppendLine();
+                    }
+
+                    sb.AppendLine("Warnings:");
+                    for (int i = 0; i < warningsToReport; i++)
+                    {
+                        sb.Append("- ").AppendLine(warnings[i]);
+                    }
+                }
+
+                if (warnings.Count > warningsToReport)
+                {
+                    int omitted = warnings.Count - warningsToReport;
+                    sb.AppendLine(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "... and {0} more {1} omitted.",
+                        omitted,
+                        omitted == 1 ? "warning" : "warnings"));
+                }
+            }
+
+            return LimitOutput(sb.ToString().TrimEnd());
+        }
+
+        private static void TryDeleteTempOutputDirectory(string tempOutputDir)
+        {
+            if (string.IsNullOrEmpty(tempOutputDir))
+            {
+                return;
+            }
+
+            try
+            {
+                if (Directory.Exists(tempOutputDir))
+                {
+                    Directory.Delete(tempOutputDir, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+}

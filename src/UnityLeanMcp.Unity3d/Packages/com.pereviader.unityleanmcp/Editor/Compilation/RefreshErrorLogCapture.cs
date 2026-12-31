@@ -164,6 +164,7 @@ namespace UnityLeanMcp
 
         public static void RecordError(string message, string stackTrace, LogType type)
         {
+            if (UnityLeanMcpCompilationTracker.IsPlayerScriptCompilationIsolated) return;
             if (type != LogType.Error && type != LogType.Exception && type != LogType.Assert) return;
             if (message != null && message.StartsWith("UnityLeanMcp:", StringComparison.Ordinal)) return;
 

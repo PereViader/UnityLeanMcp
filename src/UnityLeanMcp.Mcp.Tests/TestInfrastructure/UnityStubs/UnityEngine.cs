@@ -702,7 +702,10 @@ namespace UnityEngine
         public static bool isPlaying { get; set; } = false;
         public static bool isBatchMode { get; set; } = false;
         public delegate void LogCallback(string condition, string stackTrace, LogType type);
-        public static event LogCallback? logMessageReceivedThreaded { add { } remove { } }
+        public static event LogCallback? logMessageReceivedThreaded;
+
+        public static void RaiseLogMessageReceivedThreaded(string condition, string stackTrace, LogType type) =>
+            logMessageReceivedThreaded?.Invoke(condition, stackTrace, type);
     }
 
     public static class SystemInfo

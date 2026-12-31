@@ -490,4 +490,41 @@ public class EvalTests
         Assert.False(result.IsError, result.Text);
         Assert.Contains("doc.pdf", result.Text);
     }
+
+    [Fact]
+    public async Task TestInspectCompilePlayerScripts_CatchesPlayerOnlyErrorWithoutPollutingEditor()
+    {
+        var client = _fixture.SharedClient;
+
+        var cleanResult = await client.CallToolAsync("unity_eval", new { code = "return Inspect.CompilePlayerScripts();" });
+        Assert.False(cleanResult.IsError, cleanResult.Text);
+        Assert.Contains("Player script compilation succeeded", cleanResult.Text);
+
+        string probePath = System.IO.Path.Combine(_fixture.UnityRoot, "Assets", "PlayerOnlyCompileLeakProbe.cs");
+        string probeMetaPath = probePath + ".meta";
+        try
+        {
+            await System.IO.File.WriteAllTextAsync(
+                probePath,
+                "public static class PlayerOnlyCompileLeakProbe\n{\n    public static int Value()\n    {\n#if !UNITY_EDITOR\n        return UndefinedPlayerOnlySymbol;\n#else\n        return 0;\n#endif\n    }\n}\n");
+
+            var failResult = await client.CallToolAsync("unity_eval", new { code = "return Inspect.CompilePlayerScripts();" });
+            Assert.False(failResult.IsError, failResult.Text);
+            Assert.Contains("Player script compilation failed", failResult.Text);
+            Assert.Contains("PlayerOnlyCompileLeakProbe.cs", failResult.Text);
+            Assert.Contains("CS0103", failResult.Text);
+            Assert.Contains("UndefinedPlayerOnlySymbol", failResult.Text);
+
+            // Editor refresh must remain clean (no player-only error leakage into CompilationTracker)
+            var refreshAfter = await client.CallToolAsync("unity_refresh", new { });
+            Assert.False(refreshAfter.IsError, refreshAfter.Text);
+            Assert.DoesNotContain("UndefinedPlayerOnlySymbol", refreshAfter.Text);
+        }
+        finally
+        {
+            if (System.IO.File.Exists(probePath)) System.IO.File.Delete(probePath);
+            if (System.IO.File.Exists(probeMetaPath)) System.IO.File.Delete(probeMetaPath);
+            await client.CallToolAsync("unity_refresh", new { });
+        }
+    }
 }
