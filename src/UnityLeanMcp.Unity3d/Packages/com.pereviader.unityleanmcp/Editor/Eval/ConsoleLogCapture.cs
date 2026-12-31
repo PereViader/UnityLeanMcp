@@ -24,7 +24,7 @@ namespace UnityLeanMcp
 
         private void OnLogReceived(string condition, string stackTrace, LogType type)
         {
-            if (m_Disposed || condition == null)
+            if (m_Disposed || condition == null || UnityLeanMcpCompilationTracker.IsPlayerScriptCompilationIsolated)
             {
                 return;
             }

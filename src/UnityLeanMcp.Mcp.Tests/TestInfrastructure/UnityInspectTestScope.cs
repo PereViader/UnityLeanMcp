@@ -85,6 +85,7 @@ internal sealed class UnityInspectTestScope : IDisposable
         EditorUserBuildSettings.Reset();
         BuildPipeline.Reset();
         UnityEditor.Build.Player.PlayerBuildInterface.Reset();
+        Inspect.TreatEmptyAssembliesAsFailure = Inspect.DefaultTreatEmptyAssembliesAsFailure;
         EditorApplication.isPlaying = false;
         EditorApplication.isPlayingOrWillChangePlaymode = false;
         EditorApplication.isCompiling = false;

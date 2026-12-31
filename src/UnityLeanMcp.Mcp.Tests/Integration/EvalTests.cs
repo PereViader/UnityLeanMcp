@@ -498,7 +498,9 @@ public class EvalTests
 
         var cleanResult = await client.CallToolAsync("unity_eval", new { code = "return Inspect.CompilePlayerScripts();" });
         Assert.False(cleanResult.IsError, cleanResult.Text);
-        Assert.Contains("Player script compilation succeeded", cleanResult.Text);
+        Assert.True(
+            cleanResult.Text.Contains("Player script compilation succeeded", StringComparison.Ordinal),
+            $"Expected player script compilation to succeed, but got:\n{cleanResult.Text}");
 
         string probePath = System.IO.Path.Combine(_fixture.UnityRoot, "Assets", "PlayerOnlyCompileLeakProbe.cs");
         string probeMetaPath = probePath + ".meta";
@@ -514,6 +516,9 @@ public class EvalTests
             Assert.Contains("PlayerOnlyCompileLeakProbe.cs", failResult.Text);
             Assert.Contains("CS0103", failResult.Text);
             Assert.Contains("UndefinedPlayerOnlySymbol", failResult.Text);
+            // Compiler errors must be deduplicated and not echoed into unity_eval's ConsoleLogCapture Logs section
+            Assert.Equal(1, failResult.Text.Split("UndefinedPlayerOnlySymbol").Length - 1);
+            Assert.DoesNotContain("Logs:", failResult.Text);
 
             // Editor refresh must remain clean (no player-only error leakage into CompilationTracker)
             var refreshAfter = await client.CallToolAsync("unity_refresh", new { });

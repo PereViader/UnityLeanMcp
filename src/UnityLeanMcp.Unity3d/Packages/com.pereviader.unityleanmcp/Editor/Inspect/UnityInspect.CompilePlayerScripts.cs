@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using UnityEditor;
 using UnityEditor.Build.Player;
@@ -17,6 +18,20 @@ namespace UnityLeanMcp
     public static partial class Inspect
     {
         private const int DefaultCompilePlayerScriptsMaxWarnings = 10;
+
+#if UNITY_7000_0_OR_NEWER
+        // Unity 7's CoreCLR/MSBuild pipeline compiles player scripts into its own build cache
+        // and returns an empty ScriptCompilationResult.assemblies collection even on success.
+        internal const bool DefaultTreatEmptyAssembliesAsFailure = false;
+#else
+        internal const bool DefaultTreatEmptyAssembliesAsFailure = true;
+#endif
+
+        internal static bool TreatEmptyAssembliesAsFailure = DefaultTreatEmptyAssembliesAsFailure;
+
+        private static readonly Regex s_DiagnosticCodePrefixRegex = new Regex(
+            @"^((?:.+?:\s*)?(?:error|warning)\s+)[A-Za-z]{2,}\d{3,}:\s*",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         /// <summary>
         /// Runs a dry player-script compilation via <see cref="PlayerBuildInterface.CompilePlayerScripts"/>
@@ -73,7 +88,8 @@ namespace UnityLeanMcp
                 object captureLock = new object();
                 var errors = new List<string>();
                 var warnings = new List<string>();
-                var seenDiagnostics = new HashSet<string>(StringComparer.Ordinal);
+                var seenErrors = new Dictionary<string, (int Index, bool HasCode)>(StringComparer.Ordinal);
+                var seenWarnings = new Dictionary<string, (int Index, bool HasCode)>(StringComparer.Ordinal);
 
                 void AddDiagnostic(string formatted, bool isError)
                 {
@@ -82,21 +98,26 @@ namespace UnityLeanMcp
                         return;
                     }
 
+                    string canonicalKey = GetCanonicalDiagnosticKey(formatted, out bool hasCode);
+
                     lock (captureLock)
                     {
-                        if (!seenDiagnostics.Add(formatted))
+                        var list = isError ? errors : warnings;
+                        var seen = isError ? seenErrors : seenWarnings;
+
+                        if (seen.TryGetValue(canonicalKey, out var existing))
                         {
+                            if (hasCode && !existing.HasCode)
+                            {
+                                list[existing.Index] = formatted;
+                                seen[canonicalKey] = (existing.Index, true);
+                            }
+
                             return;
                         }
 
-                        if (isError)
-                        {
-                            errors.Add(formatted);
-                        }
-                        else
-                        {
-                            warnings.Add(formatted);
-                        }
+                        seen[canonicalKey] = (list.Count, hasCode);
+                        list.Add(formatted);
                     }
                 }
 
@@ -188,12 +209,22 @@ namespace UnityLeanMcp
                     AddDiagnostic($"error: {exceptionMessage}", isError: true);
                 }
 
-                int assemblyCount = result.assemblies != null ? result.assemblies.Count : 0;
-                bool failed = compileException != null || errors.Count > 0 || assemblyCount == 0;
-
-                if (failed && errors.Count == 0)
+                List<string> errorsSnapshot;
+                List<string> warningsSnapshot;
+                lock (captureLock)
                 {
-                    errors.Add("UnityLeanMcp(1,1): error UC0002: Player script compilation produced no assemblies and no compiler diagnostics were captured.");
+                    errorsSnapshot = new List<string>(errors);
+                    warningsSnapshot = new List<string>(warnings);
+                }
+
+                int assemblyCount = result.assemblies != null ? result.assemblies.Count : 0;
+                bool failed = compileException != null ||
+                    errorsSnapshot.Count > 0 ||
+                    (TreatEmptyAssembliesAsFailure && assemblyCount == 0);
+
+                if (failed && errorsSnapshot.Count == 0)
+                {
+                    errorsSnapshot.Add("UnityLeanMcp(1,1): error UC0002: Player script compilation produced no assemblies and no compiler diagnostics were captured.");
                 }
 
                 return FormatCompilePlayerScriptsReport(
@@ -201,8 +232,8 @@ namespace UnityLeanMcp
                     buildTargetGroup,
                     failed,
                     assemblyCount,
-                    errors,
-                    warnings,
+                    errorsSnapshot,
+                    warningsSnapshot,
                     effectiveMaxWarnings);
             }
             finally
@@ -229,7 +260,8 @@ namespace UnityLeanMcp
             else
             {
                 string trimmed = target.Trim();
-                if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ||
+                if (trimmed.IndexOf(',') >= 0 ||
+                    long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ||
                     !Enum.TryParse(trimmed, ignoreCase: true, out BuildTarget parsed) ||
                     !Enum.IsDefined(typeof(BuildTarget), parsed))
                 {
@@ -275,17 +307,41 @@ namespace UnityLeanMcp
 
             if (!failed)
             {
-                string assemblyLabel = assemblyCount == 1 ? "assembly" : "assemblies";
-                if (warnings.Count > 0)
+                if (assemblyCount > 0)
+                {
+                    string assemblyLabel = assemblyCount == 1 ? "assembly" : "assemblies";
+                    if (warnings.Count > 0)
+                    {
+                        string warningLabel = warnings.Count == 1 ? "warning" : "warnings";
+                        sb.AppendLine(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "Player script compilation succeeded for {0} ({1}): {2} {3} compiled, {4} {5}.",
+                            buildTarget,
+                            buildTargetGroup,
+                            assemblyCount,
+                            assemblyLabel,
+                            warnings.Count,
+                            warningLabel));
+                    }
+                    else
+                    {
+                        sb.AppendLine(string.Format(
+                            CultureInfo.InvariantCulture,
+                            "Player script compilation succeeded for {0} ({1}): {2} {3} compiled.",
+                            buildTarget,
+                            buildTargetGroup,
+                            assemblyCount,
+                            assemblyLabel));
+                    }
+                }
+                else if (warnings.Count > 0)
                 {
                     string warningLabel = warnings.Count == 1 ? "warning" : "warnings";
                     sb.AppendLine(string.Format(
                         CultureInfo.InvariantCulture,
-                        "Player script compilation succeeded for {0} ({1}): {2} {3} compiled, {4} {5}.",
+                        "Player script compilation succeeded for {0} ({1}): {2} {3}.",
                         buildTarget,
                         buildTargetGroup,
-                        assemblyCount,
-                        assemblyLabel,
                         warnings.Count,
                         warningLabel));
                 }
@@ -293,11 +349,9 @@ namespace UnityLeanMcp
                 {
                     sb.AppendLine(string.Format(
                         CultureInfo.InvariantCulture,
-                        "Player script compilation succeeded for {0} ({1}): {2} {3} compiled.",
+                        "Player script compilation succeeded for {0} ({1}).",
                         buildTarget,
-                        buildTargetGroup,
-                        assemblyCount,
-                        assemblyLabel));
+                        buildTargetGroup));
                 }
             }
             else
@@ -363,6 +417,19 @@ namespace UnityLeanMcp
             }
 
             return LimitOutput(sb.ToString().TrimEnd());
+        }
+
+        private static string GetCanonicalDiagnosticKey(string formatted, out bool hasCompilerCode)
+        {
+            Match match = s_DiagnosticCodePrefixRegex.Match(formatted);
+            if (match.Success)
+            {
+                hasCompilerCode = true;
+                return match.Groups[1].Value + formatted.Substring(match.Length);
+            }
+
+            hasCompilerCode = false;
+            return formatted;
         }
 
         private static void TryDeleteTempOutputDirectory(string tempOutputDir)

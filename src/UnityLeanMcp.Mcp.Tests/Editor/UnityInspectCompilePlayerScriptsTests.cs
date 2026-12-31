@@ -81,6 +81,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
     [InlineData("NotARealTarget")]
     [InlineData("19")]
     [InlineData("-2")]
+    [InlineData("StandaloneWindows64, StandaloneWindows64")]
     public void CompilePlayerScripts_InvalidOrNumericTarget_RejectsBeforeCompiling(string invalidTarget)
     {
         using var scope = new UnityInspectTestScope();
@@ -434,5 +435,133 @@ public sealed class UnityInspectCompilePlayerScriptsTests
 
         Assert.True(output.Length <= Inspect.DefaultMaxOutputCharacters);
         Assert.Contains(Inspect.OutputTruncationMarker, output);
+    }
+
+    [Fact]
+    public void CompilePlayerScripts_DeduplicatesDiagnosticsWhenOneChannelOmitsCompilerCode()
+    {
+        using var scope = new UnityInspectTestScope();
+
+        PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
+        {
+            // Channel 1 (Unity 7 assemblyCompilationFinished): omits CS0103 code
+            CompilationPipeline.RaiseAssemblyCompilationFinished(
+                "Temp/Assembly-CSharp.dll",
+                new[]
+                {
+                    new CompilerMessage
+                    {
+                        type = CompilerMessageType.Error,
+                        file = "Assets/Scripts/PlayerLeak.cs",
+                        line = 3,
+                        column = 8,
+                        message = "The name 'UndefinedPlayerOnlySymbol' does not exist in the current context"
+                    }
+                });
+
+            // Channel 2 (Unity 7 logMessageReceivedThreaded): includes CS0103 code — should upgrade in-place
+            Application.RaiseLogMessageReceivedThreaded(
+                "Assets/Scripts/PlayerLeak.cs(3,8): error CS0103: The name 'UndefinedPlayerOnlySymbol' does not exist in the current context",
+                "",
+                LogType.Error);
+
+            // Reverse order: coded warning arrives first, non-coded duplicate arrives second
+            Application.RaiseLogMessageReceivedThreaded(
+                "Assets/Scripts/PlayerLeak.cs(9,5): warning CS0219: The variable 'x' is assigned but its value is never used",
+                "",
+                LogType.Warning);
+            CompilationPipeline.RaiseAssemblyCompilationFinished(
+                "Temp/Assembly-CSharp.dll",
+                new[]
+                {
+                    new CompilerMessage
+                    {
+                        type = CompilerMessageType.Warning,
+                        file = "Assets/Scripts/PlayerLeak.cs",
+                        line = 9,
+                        column = 5,
+                        message = "The variable 'x' is assigned but its value is never used"
+                    }
+                });
+
+            return new ScriptCompilationResult
+            {
+                assemblies = new ReadOnlyCollection<string>(Array.Empty<string>())
+            };
+        };
+
+        string output = Inspect.CompilePlayerScripts("StandaloneWindows64");
+
+        Assert.Contains("Player script compilation failed for StandaloneWindows64 (Standalone): 1 error, 1 warning.", output);
+        Assert.Contains("Assets/Scripts/PlayerLeak.cs(3,8): error CS0103: The name 'UndefinedPlayerOnlySymbol' does not exist in the current context", output);
+        Assert.Contains("Assets/Scripts/PlayerLeak.cs(9,5): warning CS0219: The variable 'x' is assigned but its value is never used", output);
+        Assert.Equal(1, output.Split("UndefinedPlayerOnlySymbol").Length - 1);
+        Assert.Equal(1, output.Split("The variable 'x'").Length - 1);
+    }
+
+    [Fact]
+    public void CompilePlayerScripts_EmptyAssembliesSucceedsWhenEmptyAssembliesAreAllowed()
+    {
+        using var scope = new UnityInspectTestScope();
+        Inspect.TreatEmptyAssembliesAsFailure = false;
+
+        PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) => new ScriptCompilationResult
+        {
+            assemblies = new ReadOnlyCollection<string>(Array.Empty<string>())
+        };
+
+        string cleanOutput = Inspect.CompilePlayerScripts("StandaloneWindows64");
+        Assert.Equal("Player script compilation succeeded for StandaloneWindows64 (Standalone).", cleanOutput);
+
+        PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
+        {
+            Application.RaiseLogMessageReceivedThreaded(
+                "Assets/Scripts/Warn.cs(4,1): warning CS0219: Unused variable",
+                "",
+                LogType.Warning);
+            return new ScriptCompilationResult
+            {
+                assemblies = new ReadOnlyCollection<string>(Array.Empty<string>())
+            };
+        };
+
+        string warningOutput = Inspect.CompilePlayerScripts("StandaloneWindows64");
+        Assert.Contains("Player script compilation succeeded for StandaloneWindows64 (Standalone): 1 warning.", warningOutput);
+        Assert.Contains("warning CS0219: Unused variable", warningOutput);
+    }
+
+    [Fact]
+    public void CompilePlayerScripts_IsolatesConsoleLogCaptureFromCompilerLogs()
+    {
+        using var scope = new UnityInspectTestScope();
+        using var evalCapture = new ConsoleLogCapture();
+
+        Application.RaiseLogMessageReceivedThreaded("before compile", "", LogType.Log);
+
+        PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
+        {
+            Application.RaiseLogMessageReceivedThreaded(
+                "Assets/Scripts/PlayerLeak.cs(10,5): error CS0103: Player-only symbol missing",
+                "",
+                LogType.Error);
+            Application.RaiseLogMessageReceivedThreaded(
+                "Assets/Scripts/PlayerLeak.cs(4,5): warning CS0219: Unused",
+                "",
+                LogType.Warning);
+            return new ScriptCompilationResult
+            {
+                assemblies = new ReadOnlyCollection<string>(Array.Empty<string>())
+            };
+        };
+
+        string output = Inspect.CompilePlayerScripts("StandaloneWindows64");
+
+        Application.RaiseLogMessageReceivedThreaded("after compile", "", LogType.Log);
+
+        var capturedEvalLogs = evalCapture.GetLogs();
+        Assert.Contains("Player-only symbol missing", output);
+        Assert.Equal(2, capturedEvalLogs.Count);
+        Assert.Equal("before compile", capturedEvalLogs[0].message);
+        Assert.Equal("after compile", capturedEvalLogs[1].message);
     }
 }

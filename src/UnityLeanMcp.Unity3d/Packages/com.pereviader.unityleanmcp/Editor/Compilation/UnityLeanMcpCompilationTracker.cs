@@ -569,6 +569,10 @@ namespace UnityLeanMcp
 
         public static void UpdateCompilationState()
         {
+            if (IsPlayerScriptCompilationIsolated)
+            {
+                return;
+            }
             bool isCompiling = EditorApplication.isCompiling;
             bool isUpdating = EditorApplication.isUpdating;
             bool scriptCompilationFailed = EditorUtility.scriptCompilationFailed;
