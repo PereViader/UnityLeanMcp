@@ -35,6 +35,7 @@ namespace UnityLeanMcp
         public string fullName;
         public string message;
         public string stackTrace;
+        public string output;
         public double duration;
     }
 

@@ -180,7 +180,7 @@ namespace UnityLeanMcpTests
                 File.WriteAllText(UnityLeanMcpPaths.TestRunningFile, JsonUtility.ToJson(state));
                 RunTestsHandler.ClearCachedRunState();
                 // The old callback had received TestFinished, but managed state vanished.
-                var leaf = new ResultNode { FullName = "Suite.FailedBeforeReload", Name = "FailedBeforeReload", Message = "assertion detail", StackTrace = "fixture.cs:12" };
+                var leaf = new ResultNode { FullName = "Suite.FailedBeforeReload", Name = "FailedBeforeReload", Message = "assertion detail", StackTrace = "fixture.cs:12", Output = "captured log line\n" };
                 var original = new MyTestCallbacks();
                 original.BindRun(scope.Id);
                 original.TestFinished(leaf);
@@ -194,6 +194,7 @@ namespace UnityLeanMcpTests
                 Assert.That(result.failedTests[0].fullName, Is.EqualTo(leaf.FullName));
                 Assert.That(result.failedTests[0].message, Is.EqualTo(leaf.Message));
                 Assert.That(result.failedTests[0].stackTrace, Is.EqualTo(leaf.StackTrace));
+                Assert.That(result.failedTests[0].output, Is.EqualTo(leaf.Output));
             }
         }
 
@@ -222,6 +223,7 @@ namespace UnityLeanMcpTests
                     TestStatus = UnityEditor.TestTools.TestRunner.Api.TestStatus.Failed,
                     Message = "OneTimeSetUp failed",
                     StackTrace = "Suite.cs:5",
+                    Output = "OneTimeSetUp log\n",
                     Children = new[] { skippedChild }
                 };
 
@@ -232,6 +234,7 @@ namespace UnityLeanMcpTests
                 Assert.That(result.failedTests.Count, Is.EqualTo(1));
                 Assert.That(result.failedTests[0].fullName, Is.EqualTo("Suite"));
                 Assert.That(result.failedTests[0].message, Is.EqualTo("OneTimeSetUp failed"));
+                Assert.That(result.failedTests[0].output, Is.EqualTo("OneTimeSetUp log\n"));
             }
         }
 
@@ -383,7 +386,7 @@ namespace UnityLeanMcpTests
             public int InconclusiveCount => 0;
             public bool HasChildren => Children.Any();
             public IEnumerable<ITestResultAdaptor> Children { get; set; } = new ITestResultAdaptor[0];
-            public string Output => "";
+            public string Output { get; set; } = "";
             public TNode ToXml() => new TNode("test-result");
         }
 

@@ -13,6 +13,7 @@ internal static class McpOutputLimits
     public const int MaxFailureIdentifierCharacters = 512;
     public const int MaxFailureMessageCharacters = 4 * 1024;
     public const int MaxFailureStackTraceCharacters = 12 * 1024;
+    public const int MaxFailureOutputCharacters = 2 * 1024;
     public const int MaxFailureSummaryMessageCharacters = 200;
     public const int MaxFailureSummaryCharacters = 16 * 1024;
     public const int MaxFailureSummaryBytes = 16 * 1024;
@@ -22,6 +23,7 @@ internal static class McpOutputLimits
     public const string FailureIdentifierTruncationMarker = "... (truncated: failure identifier exceeded 512 characters)";
     public const string FailureMessageTruncationMarker = "... (truncated: failure message exceeded 4,096 characters)";
     public const string FailureStackTraceTruncationMarker = "... (truncated: test stack trace exceeded 12,288 characters)";
+    public const string FailureOutputTruncationMarker = "... (truncated: test output exceeded 2,048 characters)";
     public const string DetailedFailureOutputTruncationMarker = "... (truncated: detailed failure output reserved space for compact summaries)";
     public const string FailureSummaryOutputTruncationMarker = "... (truncated: compact failure summaries exceeded 16,384 characters)";
     public const string AggregateOutputTruncationMarker = "... (truncated: MCP output exceeded 65,536 characters)";

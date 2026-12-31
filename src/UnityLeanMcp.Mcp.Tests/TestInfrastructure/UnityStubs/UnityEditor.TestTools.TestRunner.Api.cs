@@ -50,6 +50,7 @@ namespace UnityEditor.TestTools.TestRunner.Api
         double Duration { get; }
         string Message { get; }
         string StackTrace { get; }
+        string Output { get; }
         int FailCount { get; }
         int PassCount { get; }
         int SkipCount { get; }

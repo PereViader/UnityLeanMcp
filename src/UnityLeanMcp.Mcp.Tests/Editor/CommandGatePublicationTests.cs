@@ -1651,6 +1651,7 @@ public sealed class CommandGatePublicationTests : IDisposable
             FailCount = 1,
             Message = "OneTimeSetUp: System.InvalidOperationException : fixture setup boom",
             StackTrace = "at MyNamespace.OneTimeSetUpSuite.SetUp() in Suite.cs:line 10",
+            Output = "OneTimeSetUp log line\n",
             Children = new[] { skippedChild }
         };
 
@@ -1666,6 +1667,70 @@ public sealed class CommandGatePublicationTests : IDisposable
         Assert.Single(published.failedTests);
         Assert.Equal("MyNamespace.OneTimeSetUpSuite", published.failedTests[0].fullName);
         Assert.Equal("OneTimeSetUp: System.InvalidOperationException : fixture setup boom", published.failedTests[0].message);
+        Assert.Equal("OneTimeSetUp log line\n", published.failedTests[0].output);
+    }
+
+    [Fact]
+    public void MyTestCallbacks_RunFinished_ReconstructsCapturedOutputFromFinalTreeAcrossReload()
+    {
+        const string runId = "op-captured-output-reload";
+        Assert.Equal(BeginGateResult.Started, UnityCommandGate.TryBegin(OperationKinds.Test, runId, OperationStatus.Running, out _));
+        var state = new UnityLeanMcp.UnityTestRunState { runId = runId, status = OperationStatus.Running, totalTests = 2 };
+        File.WriteAllText(UnityLeanMcpPaths.TestRunningFile, UnityEngine.JsonUtility.ToJson(state));
+        RunTestsHandler.ClearCachedRunState();
+
+        // Simulate a fresh callback instance created after a domain reload with no prior TestFinished state.
+        var recoveredCallbacks = new MyTestCallbacks();
+        recoveredCallbacks.BindRun(runId);
+        recoveredCallbacks.RunFinished(new StubTestResultAdaptor
+        {
+            Name = "Suite",
+            FullName = "Suite",
+            ResultState = "Failed (Child)",
+            TestStatus = UnityEditor.TestTools.TestRunner.Api.TestStatus.Failed,
+            FailCount = 2,
+            PassCount = 0,
+            Children = new UnityEditor.TestTools.TestRunner.Api.ITestResultAdaptor[]
+            {
+                new StubTestResultAdaptor
+                {
+                    Name = "FailWithOutput",
+                    FullName = "Suite.FailWithOutput",
+                    ResultState = "Failed",
+                    TestStatus = UnityEditor.TestTools.TestRunner.Api.TestStatus.Failed,
+                    Message = "Expected true",
+                    StackTrace = "at Suite.FailWithOutput()",
+                    Output = "Debug.Log line 1\nTestContext line 2\n"
+                },
+                new StubTestResultAdaptor
+                {
+                    Name = "FailWithoutOutput",
+                    FullName = "Suite.FailWithoutOutput",
+                    ResultState = "Failed",
+                    TestStatus = UnityEditor.TestTools.TestRunner.Api.TestStatus.Failed,
+                    Message = "Expected 1",
+                    StackTrace = "at Suite.FailWithoutOutput()",
+                    Output = ""
+                }
+            }
+        });
+
+        string resultPath = UnityLeanMcpPaths.GetTestResultsFile(runId);
+        Assert.True(File.Exists(resultPath));
+        string rawJson = File.ReadAllText(resultPath);
+
+        var editorResult = UnityEngine.JsonUtility.FromJson<UnityLeanMcp.UnityTestRunResult>(rawJson);
+        Assert.NotNull(editorResult);
+        Assert.Equal(2, editorResult!.failedTests.Count);
+        Assert.Equal("Debug.Log line 1\nTestContext line 2\n", editorResult.failedTests[0].output);
+        Assert.Equal("", editorResult.failedTests[1].output);
+
+        // Verify cross-boundary JSON compatibility with the MCP host DTO.
+        var hostResult = System.Text.Json.JsonSerializer.Deserialize<UnityLeanMcp.Mcp.UnityTestRunResult>(rawJson);
+        Assert.NotNull(hostResult);
+        Assert.Equal(2, hostResult!.FailedTests.Count);
+        Assert.Equal("Debug.Log line 1\nTestContext line 2\n", hostResult.FailedTests[0].Output);
+        Assert.Equal("", hostResult.FailedTests[1].Output);
     }
 
     [Fact]
@@ -2250,6 +2315,7 @@ public sealed class CommandGatePublicationTests : IDisposable
         public double Duration { get; set; } = 0.01;
         public string Message { get; set; } = "";
         public string StackTrace { get; set; } = "";
+        public string Output { get; set; } = "";
         public int FailCount { get; set; }
         public int PassCount { get; set; }
         public int SkipCount { get; set; }

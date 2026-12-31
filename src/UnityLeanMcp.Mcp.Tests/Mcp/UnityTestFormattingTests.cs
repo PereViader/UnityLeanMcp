@@ -775,4 +775,250 @@ public sealed class UnityTestFormattingTests
         int errIdx = text.IndexOf("Test.cs#L12");
         Assert.True(errIdx < warnIdx, "Errors must precede warnings");
     }
+
+    [Fact]
+    public async Task UnityRunTests_DetailedFailureWithCapturedOutput_RendersTrimmedOutputAndOmitsEmptyOutput()
+    {
+        using var ctx = new ToolFormattingTestContext();
+        ctx.Client.TestRunResultToReturn = new UnityTestRunResult
+        {
+            Success = false,
+            ResultState = "Failed",
+            FailCount = 3,
+            PassCount = 1,
+            FailedTests =
+            [
+                new FailedTestInfo
+                {
+                    Name = "WithOutput",
+                    FullName = "Suite.WithOutput",
+                    Message = "Expected 2 but was 1",
+                    StackTrace = "at Suite.WithOutput() line 10",
+                    Output = "Step 1: loading scene\nStep 2: warning logged\n\n",
+                    Duration = 0.05
+                },
+                new FailedTestInfo
+                {
+                    Name = "WhitespaceOutput",
+                    FullName = "Suite.WhitespaceOutput",
+                    Message = "Assertion failed",
+                    StackTrace = "at Suite.WhitespaceOutput() line 20",
+                    Output = "   \r\n\t  ",
+                    Duration = 0.02
+                },
+                new FailedTestInfo
+                {
+                    Name = "NullOutput",
+                    FullName = "Suite.NullOutput",
+                    Message = "Assertion failed",
+                    StackTrace = "at Suite.NullOutput() line 30",
+                    Output = null,
+                    Duration = 0.01
+                }
+            ]
+        };
+
+        var result = await ctx.Tools.UnityTestAsync(mode: UnityTestMode.EditMode);
+
+        Assert.True(result.IsError);
+        string text = ToolFormattingTestContext.GetResultText(result);
+
+        string expectedOutputBlock =
+            "  Output:" + Environment.NewLine +
+            "Step 1: loading scene\nStep 2: warning logged" + Environment.NewLine +
+            "• Suite.WhitespaceOutput";
+        Assert.Contains(expectedOutputBlock, text);
+
+        int firstOutputIdx = text.IndexOf("  Output:", StringComparison.Ordinal);
+        int secondOutputIdx = text.IndexOf("  Output:", firstOutputIdx + 1, StringComparison.Ordinal);
+        Assert.True(firstOutputIdx >= 0);
+        Assert.Equal(-1, secondOutputIdx);
+    }
+
+    [Fact]
+    public async Task UnityRunTests_DetailedFailureOutput_TruncatesAtPerFailureCapWithoutSplittingSurrogates()
+    {
+        using var ctx = new ToolFormattingTestContext();
+        int prefixLengthBeforeMarker = McpOutputLimits.MaxFailureOutputCharacters - McpOutputLimits.FailureOutputTruncationMarker.Length;
+        // Place a UTF-16 surrogate pair straddling the exact truncation boundary.
+        string boundaryOutput = new string('L', prefixLengthBeforeMarker - 1) + "\U0001F600" + new string('Z', 500);
+
+        ctx.Client.TestRunResultToReturn = new UnityTestRunResult
+        {
+            Success = false,
+            ResultState = "Failed",
+            FailCount = 1,
+            FailedTests =
+            [
+                new FailedTestInfo
+                {
+                    Name = "LongOutputTest",
+                    FullName = "Suite.LongOutputTest",
+                    Message = "Boom",
+                    Output = boundaryOutput,
+                    Duration = 0.03
+                }
+            ]
+        };
+
+        var result = await ctx.Tools.UnityTestAsync(mode: UnityTestMode.EditMode);
+
+        Assert.True(result.IsError);
+        string text = ToolFormattingTestContext.GetResultText(result);
+
+        Assert.Contains("  Output:", text);
+        Assert.Contains(McpOutputLimits.FailureOutputTruncationMarker, text);
+        Assert.DoesNotContain("\U0001F600", text);
+        Assert.DoesNotContain("ZZZ", text);
+        // Ensure no lone high surrogate was left before the truncation marker.
+        for (int i = 0; i < text.Length; i++)
+        {
+            Assert.False(char.IsHighSurrogate(text[i]) && (i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1])));
+        }
+    }
+
+    [Fact]
+    public async Task UnityRunTests_OutputOnlyRenderedForTopFiveDetailedFailures_NotCompactSummaries()
+    {
+        using var ctx = new ToolFormattingTestContext();
+        var failedTests = new List<FailedTestInfo>();
+        for (int i = 0; i < 8; i++)
+        {
+            failedTests.Add(new FailedTestInfo
+            {
+                Name = $"Test_{i}",
+                FullName = $"Suite.Test_{i}",
+                Message = $"Failure {i}",
+                Output = $"Captured output marker {i}",
+                Duration = 0.01
+            });
+        }
+
+        ctx.Client.TestRunResultToReturn = new UnityTestRunResult
+        {
+            Success = false,
+            ResultState = "Failed",
+            FailCount = 8,
+            FailedTests = failedTests
+        };
+
+        var result = await ctx.Tools.UnityTestAsync(mode: UnityTestMode.EditMode);
+
+        Assert.True(result.IsError);
+        string text = ToolFormattingTestContext.GetResultText(result);
+
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Contains($"Captured output marker {i}", text);
+        }
+
+        for (int i = 5; i < 8; i++)
+        {
+            Assert.Contains($"• Suite.Test_{i}: Failure {i}", text);
+            Assert.DoesNotContain($"Captured output marker {i}", text);
+        }
+    }
+
+    [Fact]
+    public async Task UnityRunTests_LargeMultibyteCapturedOutput_Respects64KiBCharAndUtf8BoundsAndReservesSummaries()
+    {
+        using var ctx = new ToolFormattingTestContext();
+        string largeStackTrace = new string('S', McpOutputLimits.MaxFailureStackTraceCharacters);
+        string largeMultibyteOutput = string.Concat(System.Linq.Enumerable.Repeat("日", McpOutputLimits.MaxFailureOutputCharacters));
+
+        var failedTests = new List<FailedTestInfo>();
+        for (int i = 0; i < 25; i++)
+        {
+            failedTests.Add(new FailedTestInfo
+            {
+                Name = $"HeavyFailure_{i}",
+                FullName = $"Suite.HeavyFailure_{i}",
+                Message = $"Summary {i}",
+                StackTrace = largeStackTrace,
+                Output = largeMultibyteOutput,
+                Duration = 0.05
+            });
+        }
+
+        ctx.Client.TestRunResultToReturn = new UnityTestRunResult
+        {
+            Success = false,
+            ResultState = "Failed",
+            FailCount = failedTests.Count,
+            FailedTests = failedTests
+        };
+
+        var result = await ctx.Tools.UnityTestAsync(mode: UnityTestMode.EditMode);
+
+        Assert.True(result.IsError);
+        string text = ToolFormattingTestContext.GetResultText(result);
+
+        Assert.True(text.Length <= McpOutputLimits.MaxFormattedOutputCharacters);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(text) <= McpOutputLimits.MaxFormattedOutputBytes);
+        Assert.Contains(McpOutputLimits.DetailedFailureOutputTruncationMarker, text);
+
+        for (int i = 5; i < failedTests.Count; i++)
+        {
+            Assert.Contains($"• Suite.HeavyFailure_{i}: Summary {i}", text);
+        }
+    }
+
+    [Fact]
+    public void FailedTestInfo_JsonDeserialization_HandlesOptionalOutputProperty()
+    {
+        const string withoutOutput = """{"name":"T1","fullName":"S.T1","message":"M","stackTrace":"ST","duration":0.1}""";
+        var parsedWithout = System.Text.Json.JsonSerializer.Deserialize<FailedTestInfo>(withoutOutput);
+        Assert.NotNull(parsedWithout);
+        Assert.Null(parsedWithout!.Output);
+
+        const string withOutput = """{"name":"T2","fullName":"S.T2","message":"M","stackTrace":"ST","output":"hello\n","duration":0.2}""";
+        var parsedWith = System.Text.Json.JsonSerializer.Deserialize<FailedTestInfo>(withOutput);
+        Assert.NotNull(parsedWith);
+        Assert.Equal("hello\n", parsedWith!.Output);
+    }
+
+    [Fact]
+    public async Task UnityRunTests_DetailedFailureOutput_ExactCapWithTrailingWhitespaceDoesNotTruncate()
+    {
+        using var ctx = new ToolFormattingTestContext();
+        string exactBody = new string('A', McpOutputLimits.MaxFailureOutputCharacters);
+        string overBody = new string('B', McpOutputLimits.MaxFailureOutputCharacters + 1);
+
+        ctx.Client.TestRunResultToReturn = new UnityTestRunResult
+        {
+            Success = false,
+            ResultState = "Failed",
+            FailCount = 2,
+            FailedTests =
+            [
+                new FailedTestInfo
+                {
+                    Name = "ExactCap",
+                    FullName = "Suite.ExactCap",
+                    Message = "Exact boundary",
+                    Output = exactBody + "\r\n\r\n",
+                    Duration = 0.01
+                },
+                new FailedTestInfo
+                {
+                    Name = "OverCap",
+                    FullName = "Suite.OverCap",
+                    Message = "Over boundary",
+                    Output = overBody + "\r\n",
+                    Duration = 0.01
+                }
+            ]
+        };
+
+        var result = await ctx.Tools.UnityTestAsync(mode: UnityTestMode.EditMode);
+
+        Assert.True(result.IsError);
+        string text = ToolFormattingTestContext.GetResultText(result);
+
+        Assert.Contains("  Output:" + Environment.NewLine + exactBody + Environment.NewLine + "• Suite.OverCap", text);
+
+        int firstMarker = text.IndexOf(McpOutputLimits.FailureOutputTruncationMarker, StringComparison.Ordinal);
+        int overHeader = text.IndexOf("• Suite.OverCap", StringComparison.Ordinal);
+        Assert.True(firstMarker > overHeader, "Only the over-cap failure output should be truncated.");
+    }
 }

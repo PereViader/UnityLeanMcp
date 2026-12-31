@@ -292,6 +292,16 @@ public sealed partial class UnityToolOutputFormatter
                     McpOutputLimits.FailureStackTraceTruncationMarker);
                 detailedOutput.AppendLine();
             }
+
+            if (!string.IsNullOrWhiteSpace(fail.Output))
+            {
+                detailedOutput.AppendLine("  Output:");
+                detailedOutput.AppendTrimmedBounded(
+                    fail.Output,
+                    McpOutputLimits.MaxFailureOutputCharacters,
+                    McpOutputLimits.FailureOutputTruncationMarker);
+                detailedOutput.AppendLine();
+            }
         }
 
         for (int i = detailedCount; i < summaryCount; i++)

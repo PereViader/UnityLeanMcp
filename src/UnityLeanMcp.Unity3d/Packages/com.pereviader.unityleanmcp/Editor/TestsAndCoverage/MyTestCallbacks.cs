@@ -199,6 +199,7 @@ namespace UnityLeanMcp
                         fullName = result.FullName,
                         message = result.Message,
                         stackTrace = result.StackTrace,
+                        output = result.Output,
                         duration = result.Duration
                     });
                 }
@@ -211,6 +212,7 @@ namespace UnityLeanMcp
                     fullName = result.FullName,
                     message = result.Message,
                     stackTrace = result.StackTrace,
+                    output = result.Output,
                     duration = result.Duration
                 });
             }

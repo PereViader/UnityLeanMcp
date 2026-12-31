@@ -17,6 +17,9 @@ public class FailedTestInfo
     [JsonPropertyName("stackTrace")]
     public string StackTrace { get; set; } = "";
 
+    [JsonPropertyName("output")]
+    public string? Output { get; set; }
+
     [JsonPropertyName("duration")]
     public double Duration { get; set; }
 }
