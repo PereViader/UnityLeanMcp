@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -41,7 +42,7 @@ namespace UnityLeanMcp
         /// and target-platform compilation errors while isolating <see cref="UnityLeanMcpCompilationTracker"/>.
         /// </summary>
         public static string CompilePlayerScripts(
-            string target = null,
+            BuildTarget? target = null,
             int maxWarnings = DefaultCompilePlayerScriptsMaxWarnings,
             CancellationToken cancellationToken = default)
         {
@@ -243,55 +244,84 @@ namespace UnityLeanMcp
         }
 
         internal static bool TryResolvePlayerBuildTarget(
-            string target,
+            BuildTarget? target,
             out BuildTarget buildTarget,
             out BuildTargetGroup buildTargetGroup,
             out string error)
         {
-            buildTarget = BuildTarget.NoTarget;
+            buildTarget = target ?? EditorUserBuildSettings.activeBuildTarget;
             buildTargetGroup = BuildTargetGroup.Unknown;
             error = null;
 
-            if (string.IsNullOrWhiteSpace(target) ||
-                string.Equals(target.Trim(), "active", StringComparison.OrdinalIgnoreCase))
+            if (!Enum.IsDefined(typeof(BuildTarget), buildTarget))
             {
-                buildTarget = EditorUserBuildSettings.activeBuildTarget;
-            }
-            else
-            {
-                string trimmed = target.Trim();
-                if (trimmed.IndexOf(',') >= 0 ||
-                    long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) ||
-                    !Enum.TryParse(trimmed, ignoreCase: true, out BuildTarget parsed) ||
-                    !Enum.IsDefined(typeof(BuildTarget), parsed))
-                {
-                    error = $"Invalid player build target '{trimmed}'. Specify \"active\" or a valid BuildTarget name (e.g., StandaloneWindows64, StandaloneOSX, StandaloneLinux64, Android, iOS, WebGL).";
-                    return false;
-                }
-
-                buildTarget = parsed;
+                error = $"Invalid player build target '{buildTarget}'. {FormatAvailableTargetsHint()}";
+                return false;
             }
 
             if (buildTarget == BuildTarget.NoTarget)
             {
-                error = "Cannot compile player scripts for BuildTarget.NoTarget.";
+                error = $"Cannot compile player scripts for BuildTarget.NoTarget. {FormatAvailableTargetsHint()}";
                 return false;
             }
 
             buildTargetGroup = BuildPipeline.GetBuildTargetGroup(buildTarget);
             if (buildTargetGroup == BuildTargetGroup.Unknown)
             {
-                error = $"Build target '{buildTarget}' maps to BuildTargetGroup.Unknown and cannot be compiled.";
+                error = $"Build target '{buildTarget}' maps to BuildTargetGroup.Unknown and cannot be compiled. {FormatAvailableTargetsHint()}";
                 return false;
             }
 
             if (!BuildPipeline.IsBuildTargetSupported(buildTargetGroup, buildTarget))
             {
-                error = $"Build target '{buildTarget}' ({buildTargetGroup}) is not supported or its build module is not installed in this Unity Editor.";
+                error = $"Build target '{buildTarget}' ({buildTargetGroup}) is not supported or its build module is not installed in this Unity Editor. {FormatAvailableTargetsHint()}";
                 return false;
             }
 
             return true;
+        }
+
+        private static string FormatAvailableTargetsHint()
+        {
+            BuildTarget activeTarget = EditorUserBuildSettings.activeBuildTarget;
+            var supportedNames = new List<string>();
+            var seenValues = new HashSet<BuildTarget>();
+            Type buildTargetType = typeof(BuildTarget);
+
+            foreach (string name in Enum.GetNames(buildTargetType))
+            {
+                FieldInfo field = buildTargetType.GetField(name);
+                if (field != null && field.IsDefined(typeof(ObsoleteAttribute), inherit: false))
+                {
+                    continue;
+                }
+
+                BuildTarget candidate = (BuildTarget)Enum.Parse(buildTargetType, name);
+                if (candidate == BuildTarget.NoTarget || !seenValues.Add(candidate))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    BuildTargetGroup group = BuildPipeline.GetBuildTargetGroup(candidate);
+                    if (group != BuildTargetGroup.Unknown && BuildPipeline.IsBuildTargetSupported(group, candidate))
+                    {
+                        supportedNames.Add(name);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            supportedNames.Sort(StringComparer.Ordinal);
+            if (supportedNames.Count == 0)
+            {
+                return $"Active: {activeTarget}. No supported player build targets were detected in this Editor.";
+            }
+
+            return $"Active: {activeTarget}. Supported in this Editor: {string.Join(", ", supportedNames)}.";
         }
 
         private static string FormatCompilePlayerScriptsReport(

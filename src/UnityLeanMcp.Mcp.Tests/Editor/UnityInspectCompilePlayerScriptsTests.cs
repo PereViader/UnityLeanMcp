@@ -15,13 +15,8 @@ namespace UnityLeanMcp.Mcp.Tests;
 [Trait("Category", "Unit")]
 public sealed class UnityInspectCompilePlayerScriptsTests
 {
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    [InlineData("active")]
-    [InlineData("ACTIVE")]
-    public void CompilePlayerScripts_ActiveOrOmittedTarget_UsesActiveBuildTarget(string? target)
+    [Fact]
+    public void CompilePlayerScripts_OmittedTarget_UsesActiveBuildTarget()
     {
         using var scope = new UnityInspectTestScope();
         EditorUserBuildSettings.activeBuildTarget = BuildTarget.StandaloneLinux64;
@@ -41,7 +36,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             };
         };
 
-        string output = Inspect.CompilePlayerScripts(target);
+        string output = Inspect.CompilePlayerScripts(null);
 
         Assert.Equal(BuildTarget.StandaloneLinux64, capturedSettings.target);
         Assert.Equal(BuildTargetGroup.Standalone, capturedSettings.group);
@@ -54,7 +49,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
     }
 
     [Fact]
-    public void CompilePlayerScripts_ExplicitTarget_ParsesCaseInsensitivelyWithoutMutatingActiveTarget()
+    public void CompilePlayerScripts_ExplicitTarget_CompilesWithoutMutatingActiveTarget()
     {
         using var scope = new UnityInspectTestScope();
         EditorUserBuildSettings.activeBuildTarget = BuildTarget.StandaloneWindows64;
@@ -69,7 +64,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             };
         };
 
-        string output = Inspect.CompilePlayerScripts("android");
+        string output = Inspect.CompilePlayerScripts(BuildTarget.Android);
 
         Assert.Equal(BuildTarget.Android, capturedSettings.target);
         Assert.Equal(BuildTargetGroup.Android, capturedSettings.group);
@@ -77,14 +72,13 @@ public sealed class UnityInspectCompilePlayerScriptsTests
         Assert.Equal("Player script compilation succeeded for Android (Android): 1 assembly compiled.", output);
     }
 
-    [Theory]
-    [InlineData("NotARealTarget")]
-    [InlineData("19")]
-    [InlineData("-2")]
-    [InlineData("StandaloneWindows64, StandaloneWindows64")]
-    public void CompilePlayerScripts_InvalidOrNumericTarget_RejectsBeforeCompiling(string invalidTarget)
+    [Fact]
+    public void CompilePlayerScripts_UndefinedEnumTarget_RejectsWithSupportedTargetsList()
     {
         using var scope = new UnityInspectTestScope();
+        EditorUserBuildSettings.activeBuildTarget = BuildTarget.StandaloneWindows64;
+        BuildPipeline.IsBuildTargetSupportedFunc = (_, target) =>
+            target == BuildTarget.StandaloneWindows64 || target == BuildTarget.WebGL;
         bool invoked = false;
         PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
         {
@@ -92,17 +86,21 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             return default;
         };
 
-        string output = Inspect.CompilePlayerScripts(invalidTarget);
+        string output = Inspect.CompilePlayerScripts((BuildTarget)99999);
 
         Assert.False(invoked);
         Assert.Contains("Invalid player build target", output);
+        Assert.Contains("Active: StandaloneWindows64.", output);
+        Assert.Contains("Supported in this Editor: StandaloneWindows64, WebGL.", output);
     }
 
     [Fact]
-    public void CompilePlayerScripts_NoTarget_RejectsBeforeCompiling()
+    public void CompilePlayerScripts_NoTarget_RejectsWithSupportedTargetsList()
     {
         using var scope = new UnityInspectTestScope();
         EditorUserBuildSettings.activeBuildTarget = BuildTarget.NoTarget;
+        BuildPipeline.IsBuildTargetSupportedFunc = (_, target) =>
+            target == BuildTarget.StandaloneWindows64 || target == BuildTarget.WebGL;
         bool invoked = false;
         PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
         {
@@ -114,13 +112,21 @@ public sealed class UnityInspectCompilePlayerScriptsTests
 
         Assert.False(invoked);
         Assert.Contains("BuildTarget.NoTarget", output);
+        Assert.Contains("Active: NoTarget.", output);
+        Assert.Contains("Supported in this Editor: StandaloneWindows64, WebGL.", output);
     }
 
     [Fact]
-    public void CompilePlayerScripts_UnknownTargetGroup_RejectsBeforeCompiling()
+    public void CompilePlayerScripts_UnknownTargetGroup_RejectsWithSupportedTargetsList()
     {
         using var scope = new UnityInspectTestScope();
-        BuildPipeline.GetBuildTargetGroupFunc = _ => BuildTargetGroup.Unknown;
+        EditorUserBuildSettings.activeBuildTarget = BuildTarget.StandaloneWindows64;
+        BuildPipeline.GetBuildTargetGroupFunc = target => target switch
+        {
+            BuildTarget.StandaloneWindows64 => BuildTargetGroup.Standalone,
+            _ => BuildTargetGroup.Unknown
+        };
+        BuildPipeline.IsBuildTargetSupportedFunc = (_, target) => target == BuildTarget.StandaloneWindows64;
         bool invoked = false;
         PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
         {
@@ -128,16 +134,42 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             return default;
         };
 
-        string output = Inspect.CompilePlayerScripts("WebGL");
+        string output = Inspect.CompilePlayerScripts(BuildTarget.WebGL);
 
         Assert.False(invoked);
         Assert.Contains("BuildTargetGroup.Unknown", output);
+        Assert.Contains("Active: StandaloneWindows64.", output);
+        Assert.Contains("Supported in this Editor: StandaloneWindows64.", output);
     }
 
     [Fact]
-    public void CompilePlayerScripts_UnsupportedTarget_RejectsBeforeCompiling()
+    public void CompilePlayerScripts_UnsupportedTarget_RejectsWithSupportedTargetsList()
     {
         using var scope = new UnityInspectTestScope();
+        EditorUserBuildSettings.activeBuildTarget = BuildTarget.StandaloneWindows64;
+        BuildPipeline.IsBuildTargetSupportedFunc = (_, target) =>
+            target == BuildTarget.StandaloneWindows64 || target == BuildTarget.WebGL;
+        bool invoked = false;
+        PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
+        {
+            invoked = true;
+            return default;
+        };
+
+        string output = Inspect.CompilePlayerScripts(BuildTarget.iOS);
+
+        Assert.False(invoked);
+        Assert.Contains("not supported", output);
+        Assert.Contains("iOS", output);
+        Assert.Contains("Active: StandaloneWindows64.", output);
+        Assert.Contains("Supported in this Editor: StandaloneWindows64, WebGL.", output);
+    }
+
+    [Fact]
+    public void CompilePlayerScripts_UnsupportedTargetWithNoSupportedTargets_ReportsNoneDetected()
+    {
+        using var scope = new UnityInspectTestScope();
+        EditorUserBuildSettings.activeBuildTarget = BuildTarget.StandaloneWindows64;
         BuildPipeline.IsBuildTargetSupportedFunc = (_, _) => false;
         bool invoked = false;
         PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
@@ -146,11 +178,12 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             return default;
         };
 
-        string output = Inspect.CompilePlayerScripts("iOS");
+        string output = Inspect.CompilePlayerScripts(BuildTarget.iOS);
 
         Assert.False(invoked);
         Assert.Contains("not supported", output);
-        Assert.Contains("iOS", output);
+        Assert.Contains("Active: StandaloneWindows64.", output);
+        Assert.Contains("No supported player build targets were detected in this Editor.", output);
     }
 
     [Fact]
@@ -252,7 +285,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             };
         };
 
-        string output = Inspect.CompilePlayerScripts("StandaloneWindows64");
+        string output = Inspect.CompilePlayerScripts(BuildTarget.StandaloneWindows64);
 
         Assert.Contains("Player script compilation failed for StandaloneWindows64 (Standalone): 2 errors, 1 warning.", output);
         Assert.Contains("Errors:", output);
@@ -490,7 +523,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             };
         };
 
-        string output = Inspect.CompilePlayerScripts("StandaloneWindows64");
+        string output = Inspect.CompilePlayerScripts(BuildTarget.StandaloneWindows64);
 
         Assert.Contains("Player script compilation failed for StandaloneWindows64 (Standalone): 1 error, 1 warning.", output);
         Assert.Contains("Assets/Scripts/PlayerLeak.cs(3,8): error CS0103: The name 'UndefinedPlayerOnlySymbol' does not exist in the current context", output);
@@ -510,7 +543,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             assemblies = new ReadOnlyCollection<string>(Array.Empty<string>())
         };
 
-        string cleanOutput = Inspect.CompilePlayerScripts("StandaloneWindows64");
+        string cleanOutput = Inspect.CompilePlayerScripts(BuildTarget.StandaloneWindows64);
         Assert.Equal("Player script compilation succeeded for StandaloneWindows64 (Standalone).", cleanOutput);
 
         PlayerBuildInterface.CompilePlayerScriptsFunc = (_, _) =>
@@ -525,7 +558,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             };
         };
 
-        string warningOutput = Inspect.CompilePlayerScripts("StandaloneWindows64");
+        string warningOutput = Inspect.CompilePlayerScripts(BuildTarget.StandaloneWindows64);
         Assert.Contains("Player script compilation succeeded for StandaloneWindows64 (Standalone): 1 warning.", warningOutput);
         Assert.Contains("warning CS0219: Unused variable", warningOutput);
     }
@@ -554,7 +587,7 @@ public sealed class UnityInspectCompilePlayerScriptsTests
             };
         };
 
-        string output = Inspect.CompilePlayerScripts("StandaloneWindows64");
+        string output = Inspect.CompilePlayerScripts(BuildTarget.StandaloneWindows64);
 
         Application.RaiseLogMessageReceivedThreaded("after compile", "", LogType.Log);
 
