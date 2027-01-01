@@ -72,6 +72,22 @@ namespace UnityEngine
 
         public static T[] FindObjectsOfType<T>() where T : Object => FindObjectsOfType<T>(false);
 
+        public static Object[] FindObjectsOfType(Type type)
+        {
+            if (FindObjectsOfTypeFunc != null)
+            {
+                var custom = FindObjectsOfTypeFunc(type);
+                var res = new List<Object>();
+                foreach (var obj in custom)
+                {
+                    if (obj is Object o && type.IsAssignableFrom(o.GetType())) res.Add(o);
+                }
+                return res.ToArray();
+            }
+
+            return Array.Empty<Object>();
+        }
+
         public static T[] FindObjectsOfType<T>(bool includeInactive) where T : Object
         {
             if (FindObjectsOfTypeWithInactiveFunc != null)
@@ -332,6 +348,11 @@ namespace UnityEngine
                 -x2 * sy + z2 * cy);
         }
 
+        public Vector3 TransformPoint(Vector3 position)
+        {
+            return this.position + position;
+        }
+
         public void LookAt(Vector3 worldPosition) => LookAt(worldPosition, Vector3.up);
 
         public void LookAt(Vector3 worldPosition, Vector3 worldUp)
@@ -375,6 +396,18 @@ namespace UnityEngine
         public Vector2 pivot { get; set; } = new Vector2(0.5f, 0.5f);
         public Vector2 offsetMin { get; set; }
         public Vector2 offsetMax { get; set; }
+
+        public void GetWorldCorners(Vector3[] fourCornersArray)
+        {
+            if (fourCornersArray == null || fourCornersArray.Length < 4) return;
+            var center = position + new Vector3(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f, 0f);
+            float hw = rect.width * 0.5f;
+            float hh = rect.height * 0.5f;
+            fourCornersArray[0] = new Vector3(center.x - hw, center.y - hh, center.z);
+            fourCornersArray[1] = new Vector3(center.x - hw, center.y + hh, center.z);
+            fourCornersArray[2] = new Vector3(center.x + hw, center.y + hh, center.z);
+            fourCornersArray[3] = new Vector3(center.x + hw, center.y - hh, center.z);
+        }
     }
 
     public class Component : Object
@@ -444,7 +477,37 @@ namespace UnityEngine
         public bool isRootCanvas { get; set; } = true;
         public float scaleFactor { get; set; } = 1f;
         public Rect pixelRect { get; set; } = new Rect(0, 0, 1920, 1080);
+        public Camera? worldCamera { get; set; }
         public static void ForceUpdateCanvases() { }
+    }
+
+    public class CanvasGroup : Behaviour
+    {
+        public float alpha { get; set; } = 1f;
+        public bool interactable { get; set; } = true;
+        public bool blocksRaycasts { get; set; } = true;
+        public bool ignoreParentGroups { get; set; } = false;
+    }
+
+    public static class SortingLayer
+    {
+        public static Func<int, int>? GetLayerValueFromIDFunc;
+        public static Func<int, string>? IDToNameFunc;
+        public static int GetLayerValueFromID(int id) => GetLayerValueFromIDFunc != null ? GetLayerValueFromIDFunc(id) : id;
+        public static string IDToName(int id) => IDToNameFunc != null ? IDToNameFunc(id) : string.Empty;
+    }
+
+    public static class Screen
+    {
+        public static int width { get; set; } = 0;
+        public static int height { get; set; } = 0;
+    }
+
+    public static class RectTransformUtility
+    {
+        public static Func<Camera?, Vector3, Vector2>? WorldToScreenPointFunc;
+        public static Vector2 WorldToScreenPoint(Camera? cam, Vector3 worldPoint)
+            => WorldToScreenPointFunc != null ? WorldToScreenPointFunc(cam, worldPoint) : new Vector2(worldPoint.x, worldPoint.y);
     }
 
     public static class Mathf

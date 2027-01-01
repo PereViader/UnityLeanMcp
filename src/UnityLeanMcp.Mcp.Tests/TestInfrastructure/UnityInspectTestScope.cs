@@ -81,6 +81,16 @@ internal sealed class UnityInspectTestScope : IDisposable
         SerializedProperty.DisposeCount = 0;
         SerializedProperty.PropertyPathReadCount = 0;
         UnityEngine.UIElements.UIDocument.AllUIDocuments.Clear();
+        UnityEngine.UIElements.RuntimePanelUtils.ScreenToPanelFunc = null;
+        UnityEngine.UI.GraphicRaycaster.RaycastAction = null;
+        UnityEngine.EventSystems.EventSystem.current = null;
+        UnityEngine.SortingLayer.GetLayerValueFromIDFunc = null;
+        UnityEngine.SortingLayer.IDToNameFunc = null;
+        UnityEngine.Screen.width = 0;
+        UnityEngine.Screen.height = 0;
+        UnityEngine.RectTransformUtility.WorldToScreenPointFunc = null;
+        Handles.GetMainGameViewSizeFunc = null;
+        GameView.GetSizeOfMainGameViewFunc = null;
         LogEntries.Reset();
         EditorUserBuildSettings.Reset();
         BuildPipeline.Reset();

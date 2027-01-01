@@ -29,6 +29,9 @@ internal static class InspectHelpCatalog
         "• string UIDocument(GameObject gameObject, int maxDepth = 32, int maxItems = 100)\n" +
         "• string UIDocument(UIDocument document, int maxDepth = 32, int maxItems = 100)\n" +
         "• string UIDocument(VisualElement root, int maxDepth = 32, int maxItems = 100)\n" +
+        "• string UiHitTest(float normalizedX, float normalizedY, int maxItems = 100)\n" +
+        "• string UiHitTest(GameObject target, int maxItems = 100)\n" +
+        "• string UiHitTest(Vector2 screenPosition, int maxItems = 100)\n" +
         "\n" +
         "Objects & Components:\n" +
         "• string Component(Component component, int maxItems = 50)\n" +
@@ -62,6 +65,7 @@ internal static class InspectHelpCatalog
         "• Console severity flags: `ConsoleSeverity` values are `None`, `Log`, `Warning`, `Error`, `All` (e.g., `Inspect.Console(ConsoleSeverity.Error | ConsoleSeverity.Warning)`).\n" +
         "• Player script dry compile: `Inspect.CompilePlayerScripts(target: null)` compiles player scripts for `EditorUserBuildSettings.activeBuildTarget` (or an explicit `BuildTarget`, e.g., `BuildTarget.Android`, `BuildTarget.iOS`, `BuildTarget.WebGL`, `BuildTarget.StandaloneWindows64`) into a temporary folder under `Temp/` to catch `#if !UNITY_EDITOR` leaks and `UnityEditor`-in-runtime errors without a full build or mutating Editor state; target errors list the active and supported targets in the current Editor.\n" +
         "• Visual capture guide: `await Inspect.CaptureGameView()` = player view (cameras + ScreenSpaceOverlay Canvas + UIDocument); `Inspect.CaptureCamera()` = single Camera; `Inspect.CaptureSceneView()` = Editor SceneView; `Inspect.CaptureTarget(go)` = auto-framed scene/Prefab Stage GameObject or uninstantiated prefab asset (rendered in a temporary preview scene) from its front (or pass `viewDirection`, e.g. `Vector3.up`, for custom world angles).\n" +
+        "• UI hit-test guide: `Inspect.UiHitTest(normalizedX, normalizedY)` uses top-left `[0, 1]` coordinates pairing with `Inspect.CaptureGameView` (not `CaptureCamera`, `CaptureSceneView`, or `CaptureTarget`); `Inspect.UiHitTest(Vector2)` uses raw Unity bottom-left screen pixels; `Inspect.UiHitTest(GameObject)` projects a `RectTransform` center or `UIDocument` `rootVisualElement.worldBound.center` to report top hit, occlusion, or miss reasons.\n" +
         "• Integrity audit guide: `Inspect.Audit(...)` checks missing scripts, broken `ObjectReference` fields, broken `UnityEvent` listeners, error shaders, and scene hygiene (duplicate `AudioListener`/`EventSystem`, missing `MainCamera` tag). Accepts `null` (active Prefab Stage + loaded scenes), a `GameObject` root, a loaded scene name/path, a prefab asset path, or a folder path (bounded by `maxPrefabs = 200`, `maxIssuesPerCategory = 100`, cooperative cancellation, and periodic unused-asset cleanup). Note: `Inspect.Audit` is a costly operation—always run it on the smallest appropriate subset (a specific `GameObject`, prefab path, or narrow subfolder).\n" +
         "• Defaults: DefaultMaxDepth = 32, DefaultMaxItems = 100, DefaultMaxOutputCharacters = 65536 (64 KiB), DefaultAuditMaxPrefabs = 200, DefaultAuditMaxIssuesPerCategory = 100.";
 

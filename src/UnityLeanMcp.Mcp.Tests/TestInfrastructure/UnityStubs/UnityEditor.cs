@@ -212,8 +212,18 @@ namespace UnityEditor
         }
     }
 
+    public static class Handles
+    {
+        public static Func<UnityEngine.Vector2>? GetMainGameViewSizeFunc;
+        public static UnityEngine.Vector2 GetMainGameViewSize()
+            => GetMainGameViewSizeFunc != null ? GetMainGameViewSizeFunc() : new UnityEngine.Vector2(0f, 0f);
+    }
+
     public class GameView : EditorWindow
     {
+        public static Func<UnityEngine.Vector2>? GetSizeOfMainGameViewFunc;
+        internal static UnityEngine.Vector2 GetSizeOfMainGameView()
+            => GetSizeOfMainGameViewFunc != null ? GetSizeOfMainGameViewFunc() : new UnityEngine.Vector2(0f, 0f);
     }
     public class SceneView
     {

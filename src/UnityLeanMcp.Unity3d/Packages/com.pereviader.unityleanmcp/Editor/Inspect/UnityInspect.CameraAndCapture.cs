@@ -407,7 +407,10 @@ namespace UnityLeanMcp
                     }
 
                     long fileSizeBytes = new FileInfo(fullPath).Length;
-                    return $"Captured GameView (superSize: {superSize}, {fileSizeBytes.ToString("N0", CultureInfo.InvariantCulture)} bytes) to {normalizedPath}";
+                    string sizePrefix = TryReadPngDimensions(fullPath, out int pngWidth, out int pngHeight)
+                        ? FormattableString.Invariant($"{pngWidth}x{pngHeight}, ")
+                        : string.Empty;
+                    return $"Captured GameView ({sizePrefix}superSize: {superSize}, {fileSizeBytes.ToString("N0", CultureInfo.InvariantCulture)} bytes) to {normalizedPath}";
                 }
                 catch (OperationCanceledException)
                 {
@@ -520,6 +523,69 @@ namespace UnityLeanMcp
 
             string summary = string.Join(" and ", parts);
             return $"Warning: {summary} not included in Camera.targetTexture render. Use `await Inspect.CaptureGameView(...)` to capture what the player sees, or `Inspect.Hierarchy(includeUiDetails: true)` / `Inspect.UIDocument()` to inspect UI layout.";
+        }
+
+        private static bool TryReadPngDimensions(string path, out int width, out int height)
+        {
+            width = 0;
+            height = 0;
+
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                return false;
+            }
+
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (fs.Length < 24)
+                    {
+                        return false;
+                    }
+
+                    byte[] header = new byte[24];
+                    int totalRead = 0;
+                    while (totalRead < header.Length)
+                    {
+                        int read = fs.Read(header, totalRead, header.Length - totalRead);
+                        if (read <= 0)
+                        {
+                            return false;
+                        }
+                        totalRead += read;
+                    }
+
+                    for (int i = 0; i < s_PngHeader.Length; i++)
+                    {
+                        if (header[i] != s_PngHeader[i])
+                        {
+                            return false;
+                        }
+                    }
+
+                    if (header[8] != 0 || header[9] != 0 || header[10] != 0 || header[11] != 13 ||
+                        header[12] != (byte)'I' || header[13] != (byte)'H' || header[14] != (byte)'D' || header[15] != (byte)'R')
+                    {
+                        return false;
+                    }
+
+                    uint w = ((uint)header[16] << 24) | ((uint)header[17] << 16) | ((uint)header[18] << 8) | header[19];
+                    uint h = ((uint)header[20] << 24) | ((uint)header[21] << 16) | ((uint)header[22] << 8) | header[23];
+                    if (w == 0 || h == 0 || w > int.MaxValue || h > int.MaxValue)
+                    {
+                        return false;
+                    }
+
+                    width = (int)w;
+                    height = (int)h;
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static bool IsCompletePngFile(string path)
