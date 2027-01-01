@@ -80,7 +80,8 @@ public class UnityResourcesTests
         nameof(Inspect.FindByComponent) or
         nameof(Inspect.SceneState) or
         nameof(Inspect.PrefabStage) or
-        nameof(Inspect.UIDocument) => "Scene & Hierarchy",
+        nameof(Inspect.UIDocument) or
+        nameof(Inspect.UiHitTest) => "Scene & Hierarchy",
 
         nameof(Inspect.GameObject) or
         nameof(Inspect.Component) or
