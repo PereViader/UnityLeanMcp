@@ -91,9 +91,14 @@ namespace UnityEditor.Compilation
         public static Action? RequestScriptCompilationAction;
         public static Action<RequestScriptCompilationOptions>? RequestScriptCompilationWithOptionsAction;
 
-        public static event Action<object>? compilationStarted { add { } remove { } }
-        public static event Action<object>? compilationFinished { add { } remove { } }
-        public static event Action<string, CompilerMessage[]>? assemblyCompilationFinished { add { } remove { } }
+        public static event Action<object>? compilationStarted;
+        public static event Action<object>? compilationFinished;
+        public static event Action<string, CompilerMessage[]>? assemblyCompilationFinished;
+
+        public static void RaiseCompilationStarted(object? context = null) => compilationStarted?.Invoke(context!);
+        public static void RaiseCompilationFinished(object? context = null) => compilationFinished?.Invoke(context!);
+        public static void RaiseAssemblyCompilationFinished(string assemblyPath, CompilerMessage[] messages) =>
+            assemblyCompilationFinished?.Invoke(assemblyPath, messages);
 
         public static Assembly[] GetAssemblies() => GetAssembliesFunc?.Invoke() ?? System.Array.Empty<Assembly>();
         public static Assembly[] GetAssemblies(AssembliesType assembliesType) => GetAssembliesFunc?.Invoke() ?? System.Array.Empty<Assembly>();

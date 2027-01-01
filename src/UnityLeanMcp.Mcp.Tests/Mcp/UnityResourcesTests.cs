@@ -98,6 +98,7 @@ public class UnityResourcesTests
         nameof(Inspect.CaptureSceneView) or
         nameof(Inspect.CaptureTarget) => "Visual Capture",
 
+        nameof(Inspect.CompilePlayerScripts) or
         nameof(Inspect.Console) or
         nameof(Inspect.Selection) or
         nameof(Inspect.MainCamera) => "Editor",

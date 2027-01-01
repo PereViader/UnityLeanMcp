@@ -47,6 +47,29 @@ namespace UnityLeanMcp
 
         private static readonly Dictionary<string, List<string>> s_AssemblyDiagnostics = new Dictionary<string, List<string>>();
         private static readonly object s_DiagnosticsLock = new object();
+        private static int s_PlayerScriptCompilationIsolationDepth;
+
+        internal static bool IsPlayerScriptCompilationIsolated =>
+            Volatile.Read(ref s_PlayerScriptCompilationIsolationDepth) > 0;
+
+        internal static IDisposable BeginPlayerScriptCompilationIsolation()
+        {
+            Interlocked.Increment(ref s_PlayerScriptCompilationIsolationDepth);
+            return new PlayerScriptCompilationIsolationScope();
+        }
+
+        private sealed class PlayerScriptCompilationIsolationScope : IDisposable
+        {
+            private int m_Disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref m_Disposed, 1) == 0)
+                {
+                    Interlocked.Decrement(ref s_PlayerScriptCompilationIsolationDepth);
+                }
+            }
+        }
 
         private static readonly System.Text.RegularExpressions.Regex s_IsErrorRegex = new System.Text.RegularExpressions.Regex(
             @"^(?!(?:warning|info)\b)(?:(?:[a-zA-Z]:[\\/])?[^:\r\n]+(?:\(\d+(?:,\s*\d+)?\)|:\d+(?::\d+)?)?:\s*)?error(?::|\s|$)",
@@ -177,6 +200,7 @@ namespace UnityLeanMcp
 
         private static void InitializeMainThread()
         {
+            Interlocked.Exchange(ref s_PlayerScriptCompilationIsolationDepth, 0);
             s_RefreshRequired = true;
             s_ProjectChangedSinceDomainLoad = false;
             s_ObservedOperationId = null;
@@ -239,6 +263,10 @@ namespace UnityLeanMcp
 
         private static void OnCompilationStarted(object obj)
         {
+            if (IsPlayerScriptCompilationIsolated)
+            {
+                return;
+            }
             s_IsCompiling = true;
             MarkActivityIfOperationActive();
             CompilationInProgress = true;
@@ -248,6 +276,10 @@ namespace UnityLeanMcp
 
         private static void OnCompilationFinished(object obj)
         {
+            if (IsPlayerScriptCompilationIsolated)
+            {
+                return;
+            }
             s_IsCompiling = false;
             MarkActivityIfOperationActive();
             CompilationFinished = true;
@@ -269,6 +301,10 @@ namespace UnityLeanMcp
 
         private static void OnAssemblyCompilationFinished(string assemblyPath, UnityEditor.Compilation.CompilerMessage[] messages)
         {
+            if (IsPlayerScriptCompilationIsolated)
+            {
+                return;
+            }
             MarkActivityIfOperationActive();
             string key = assemblyPath ?? "";
             bool changed;
@@ -533,6 +569,10 @@ namespace UnityLeanMcp
 
         public static void UpdateCompilationState()
         {
+            if (IsPlayerScriptCompilationIsolated)
+            {
+                return;
+            }
             bool isCompiling = EditorApplication.isCompiling;
             bool isUpdating = EditorApplication.isUpdating;
             bool scriptCompilationFailed = EditorUtility.scriptCompilationFailed;

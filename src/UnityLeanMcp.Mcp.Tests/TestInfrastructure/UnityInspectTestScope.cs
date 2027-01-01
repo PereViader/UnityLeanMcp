@@ -82,6 +82,14 @@ internal sealed class UnityInspectTestScope : IDisposable
         SerializedProperty.PropertyPathReadCount = 0;
         UnityEngine.UIElements.UIDocument.AllUIDocuments.Clear();
         LogEntries.Reset();
+        EditorUserBuildSettings.Reset();
+        BuildPipeline.Reset();
+        UnityEditor.Build.Player.PlayerBuildInterface.Reset();
+        Inspect.TreatEmptyAssembliesAsFailure = Inspect.DefaultTreatEmptyAssembliesAsFailure;
+        EditorApplication.isPlaying = false;
+        EditorApplication.isPlayingOrWillChangePlaymode = false;
+        EditorApplication.isCompiling = false;
+        EditorUtility.scriptCompilationFailed = false;
     }
 
     public void Dispose()
